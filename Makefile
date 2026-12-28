@@ -10,7 +10,10 @@ DRIVER = src/monitor.cpp src/hvf.cpp src/boot.cpp
 
 .PHONY: all api guest bench test clean
 all: build/tachyonvm build/rv-store
-api: build/tachyonvm-api-worker build/rv-store-api
+api: build/tachyonvm-api build/tachyonvm-api-worker build/rv-store-api
+
+build/tachyonvm-api: src/api/main.cpp $(wildcard src/api/*.hpp) $(FTLC_PATH) | build
+	$(FTLC) $(FTLFLAGS) $< -o $@
 
 .tools/ftlc:
 	scripts/ftlc.sh
@@ -90,7 +93,7 @@ web: all .assets/ubuntu.cpio
 endif
 
 .PHONY: api-test api-guest-test
-api-test:
+api-test: $(if $(KVM_FTLC),build/linux/tachyonvm-api,build/tachyonvm-api)
 	python3 -B -m unittest discover -s tests -p 'api*_test.py'
 
 api-guest-test: api guest
@@ -110,3 +113,9 @@ api-unit-test: $(if $(KVM_FTLC),$(KVM_FTLC),$(FTLC_PATH))
 api-device-test: api guest
 	tests/api_devices.sh
 	python3 -B tests/api_devices_guest.py
+	python3 -B tests/api_device_snapshot_guest.py
+
+.PHONY: api-smp-test
+api-smp-test: api guest
+	tests/api_smp.sh
+	python3 -B tests/api_smp_guest.py

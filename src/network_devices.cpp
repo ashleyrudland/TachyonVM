@@ -599,6 +599,34 @@ NetworkDevice::NetworkDevice(Memory mem, int fd, const string& mac, unsigned mtu
     }
 }
 NetworkDevice::~NetworkDevice() = default;
+void NetworkDevice::device_state(DeviceState& state) {
+    auto& d = *impl_;
+    // A TAP override changes the backend, never the MAC, MTU or guest queues.
+    for (auto byte : d.config) state.match(byte);
+    for (auto* b : {&d.rx.bytes, &d.rx.ops, &d.tx.bytes, &d.tx.ops}) {
+        state.balance(b->config.size, b->config.refill_time, b->config.one_time_burst,
+                      b->updated, b->credit);
+    }
+    // Retain frames already consumed from TAP while waiting for RX credit.
+    // Omit replies from local MMDS sessions, including pending token data.
+    uint32_t held = d.local ? 0 : d.held;
+    state.value(held);
+    state.require(!held || (held >= Header && held <= sizeof(d.input)));
+    state.bytes(d.input, held);
+    if (state.loading()) { d.held = held; d.local = false; }
+    auto& s = d.stack;
+    state.match(s.address);
+    state.match(s.store.v2);
+    state.match(s.store.compat);
+    state.value(s.pending);
+    if (s.pending) state.bytes(s.arp, sizeof(s.arp));
+    // The frontend provides the canonical MMDS store. As with a new TAP,
+    // callers reconnect any host sessions and obtain fresh instance tokens.
+    if (state.loading()) {
+        for (auto& client : s.clients) client.active = false;
+        for (auto& token : s.store.tokens) token.expiry = 0;
+    }
+}
 void NetworkDevice::patch(const NetRate* rx, const NetRate* tx) {
     if (rx) impl_->rx.set(*rx);
     if (tx) impl_->tx.set(*tx);

@@ -8,11 +8,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <linux/input.h>
 #include <linux/vm_sockets.h>
+#include <termios.h>
 #include <unistd.h>
 
 static char cmdline[4096];
@@ -156,6 +158,34 @@ static void wait_for(const char *name, long threshold, int growing) {
     check(name, 0);
 }
 
+// Stop in a blocking UART read until a fresh worker restores this instance.
+static void checkpoint(const char *name) {
+    int fd = open("/dev/ttyS0", O_RDWR | O_NOCTTY);
+    struct termios t;
+    check("checkpoint-uart", fd >= 0 && tcgetattr(fd, &t) == 0);
+    cfmakeraw(&t);
+    check(name, tcsetattr(fd, TCSANOW, &t) == 0);
+    char c;
+    check("checkpoint-resumed", read(fd, &c, 1) == 1 && c == 'r');
+    close(fd);
+}
+
+static void check_plugged_data(long base_kib) {
+    // Touch more than all original usable RAM, forcing some of these
+    // anonymous pages into the new memory bank even without NUMA support.
+    size_t bytes = ((size_t)base_kib + 16384) * 1024;
+    volatile uint32_t *pages = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+                                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check("hotplug-allocation", pages != MAP_FAILED);
+    for (size_t i = 0; i < bytes / sizeof(*pages); i += 1024)
+        pages[i] = (uint32_t)i ^ 0x8ae270ab;
+    checkpoint("hotplug-filled");
+    int intact = 1;
+    for (size_t i = 0; i < bytes / sizeof(*pages); i += 1024)
+        if (pages[i] != ((uint32_t)i ^ 0x8ae270ab)) intact = 0;
+    check("hotplug-intact", intact && !munmap((void *)pages, bytes));
+}
+
 static void power_test(void) {
     // Match the actual GPIO input device instead of assuming evdev numbering.
     int fd = -1;
@@ -192,6 +222,8 @@ int main(void) {
     check("cmdline", read_text("/proc/cmdline", cmdline, sizeof(cmdline)));
     unsigned disk = setting("t.disk="), balloon = setting("t.balloon=");
     unsigned hotplug = setting("t.hotplug=");
+    if (setting("t.cpus=")) check("cpu-count", sysconf(_SC_NPROCESSORS_ONLN) == setting("t.cpus="));
+    if (setting("t.snapshot=")) checkpoint("devices-ready");
     if (disk) storage_test(disk, 0);
     if (setting("t.swap=")) swap_test(setting("t.swap="));
     if (setting("t.pmem=")) storage_test(setting("t.pmem="), 1);
@@ -213,6 +245,7 @@ int main(void) {
     if (hotplug) {
         // Linux reserves a small part of added RAM for struct page metadata.
         wait_for("memory-plugged", base + (long)hotplug * 960, 1);
+        if (setting("t.snapshot=")) check_plugged_data(base);
         wait_for("memory-unplugged", base, 0);
     }
     if (setting("t.power=")) power_test();

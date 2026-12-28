@@ -15,6 +15,9 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    bool reset_pending_ = false, reset_sent_ = false;
+    void before_save() override;
+    void device_state(DeviceState&) override;
     void reset() override;
     uint32_t config_read(unsigned offset, unsigned len) const override;
     int process(unsigned queue, Chain& chain) override;

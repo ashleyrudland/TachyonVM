@@ -3,6 +3,8 @@
 #include "store.hpp"
 #ifdef TACHYON_API
 #include "../src/api_devices.hpp"
+#include "restrict.hpp"
+#include "workingset.hpp"
 #endif
 #include <cerrno>
 #include <csignal>
@@ -80,6 +82,38 @@ bool pending() {
     require(n >= 0, "cannot poll command pipe");
     return n != 0;
 }
+
+#ifdef TACHYON_API
+#include "smp.inc"
+
+// The control pipe is synchronous. Defer its response, returning to KVM
+// and device polling until the copy worker has synced the initial file.
+struct Preparation {
+    PreparedImage image;
+    std::thread helper;
+    uint32_t done = 0;
+    std::string result;
+    ~Preparation() { if (helper.joinable()) helper.join(); }
+    void start(const std::string& path, const Ram& ram) {
+        require(!helper.joinable(), "snapshot preparation in progress");
+        done = 0;
+        helper = std::thread([this, path, &ram] {
+            try {
+                image.prepare(path.c_str(), ram);
+                result = "+";
+            } catch (const std::exception& e) {
+                result = std::string("-") + e.what();
+            }
+            rv::publish(&done, 1);
+        });
+    }
+    void reap(int reply) {
+        if (!helper.joinable() || !rv::load(&done)) return;
+        helper.join();
+        send_device_response(reply, result);
+    }
+};
+#endif
 
 // Keep workers off the vCPU within the affinity mask granted to this process.
 struct Placement {
@@ -342,6 +376,9 @@ int main(int argc, char** argv) try {
     require(argc == 3 || argc == 6, "usage: tachyonvm CHECKPOINT ACK_FD [KERNEL INITRD BOOT_ARGS]");
     const int reply = std::atoi(argv[2]);
     const bool boot = argc == 6;
+#ifdef TACHYON_API
+    drop_worker_caps();
+#endif
 #ifdef __x86_64__
     Machine vm;
 #endif
@@ -358,16 +395,28 @@ int main(int argc, char** argv) try {
     Loader loader;
 #ifdef __x86_64__
     loader.kvm = true;
+#ifdef TACHYON_API
+    // DMA and parallel vCPU accesses cannot use the single-consumer pager.
+    loader.kvm = vm.smp.count == 1 && !ApiDevices::count();
+    if (loader.kvm) vm.fault = Loader::fault;
+#else
     vm.fault = Loader::fault;
+#endif
     vm.opaque = &loader;
     bool prepare_live = boot && !std::getenv("TACHYON_ON_DEMAND");
+#ifdef TACHYON_API
+    prepare_live = false;
+#endif
     if (boot) {
         if (prepare_live) cpus.reserve();
         vm.attach(ram.data);
     } else {
         // Validate the snapshot alongside KVM setup. Keep the decoder's
         // mapping changes out of the vCPU and device restore path.
-        cpus.reserve();
+#ifdef TACHYON_API
+        if (loader.kvm)
+#endif
+            cpus.reserve();
         if (cpus.active) syscall(SYS_getcpu, &loader.vcpu, nullptr, nullptr);
         loader.blocked = 1;
         std::thread prep([&] {
@@ -394,6 +443,7 @@ int main(int argc, char** argv) try {
     if (!boot) load_image(snap.path, snap.saved, ram, &loader);
 #endif
 #ifdef TACHYON_API
+    if (!boot && ApiDevices::count()) loader.finish();
     ApiDevices devices(vm, ram.data);
     vm.devices = &devices;
 #endif
@@ -407,10 +457,23 @@ int main(int argc, char** argv) try {
         vm.boot(info.pc, info.params);
     } else {
         vm.restore(snap.saved);
+#ifdef TACHYON_API
+        if (ApiDevices::count()) devices.restore();
+#endif
         if (loader.demand) loader.allow_publication();
+#ifdef TACHYON_API
+        WorkingSet::apply(ram.data, ApiDevices::memory_size(), loader);
+#endif
         if (start == 'B') vm.send('p');
     }
     controls();
+#ifdef TACHYON_API
+    Secondaries aps(vm);
+    Preparation preparation;
+    aps.start();
+    restrict_worker();
+    if (!hold) aps.resume();
+#endif
     ack(reply);
     bool paused = false, have_paused_save = false;
 #ifdef TACHYON_API
@@ -418,9 +481,15 @@ int main(int argc, char** argv) try {
 #endif
     for (;;) {
         snap.reap(false);
+#ifdef TACHYON_API
+        preparation.reap(reply);
+#endif
         if (!paused && !pending()) {
 #ifdef TACHYON_API
-            if (devices.needs_poll()) devices.poll();
+            {
+                BusLock lock(vm.smp);
+                if (devices.needs_poll()) devices.poll();
+            }
 #endif
             const bool ready = run_guest(vm);
 #ifdef __x86_64__
@@ -444,13 +513,24 @@ int main(int argc, char** argv) try {
             send_all(reply, loader.demand ? "F" : "E", 1);
             continue;
         }
-        if (op == 'P') paused = true;
-        else if (op == 'U') {
+        if (op == 'P') {
+#ifdef TACHYON_API
+            aps.pause();
+#endif
+            paused = true;
+        } else if (op == 'U') {
+#ifdef TACHYON_API
+            aps.resume();
+#endif
             paused = false;
             have_paused_save = false;
         } else if (op == 'S' || op == 'C' || op == 'V') {
             require(paused == (op == 'S'), "wrong VM state for snapshot");
             loader.finish();
+#ifdef TACHYON_API
+            require(op == 'S', "API snapshots require a paused guest");
+            if (ApiDevices::count()) devices.save();
+#endif
             snap.save(vm, ram, op);
             have_paused_save = op == 'S';
             continue;
@@ -462,15 +542,50 @@ int main(int argc, char** argv) try {
             loader.finish();
             snap.verify(ram, op == 'X');
             continue;
-        } else if (op == 'p' || op == 's' || op == 'w' || op == 'f') vm.send(op);
+        }
+#ifndef TACHYON_API
+        else if (op == 'p' || op == 's' || op == 'w' || op == 'f') vm.send(op);
+#endif
 #ifdef TACHYON_API
         else if (op == 'D') {
-            send_device_response(reply, devices.control(read_device_request()));
+            const auto request = read_device_request();
+            std::string result;
+            if (request.starts_with("working-set\x1f")) {
+                result = boot ? "-Working set error: the microVM wasn't restored from a snapshot" :
+                         WorkingSet::record(request.substr(12), ram.data, ApiDevices::memory_size());
+            } else if (request.starts_with("prepare\x1f") || request.starts_with("diff\x1f")) {
+                try {
+                    const bool preparing = request[0] == 'p';
+                    const auto path = request.substr(preparing ? 8 : 5);
+                    require(!path.empty() && path.front() == '/' &&
+                            path.find('\x1f') == std::string::npos && path.find('\0') == std::string::npos,
+                            "invalid prepared snapshot path");
+                    require(paused != preparing, "wrong VM state for prepared snapshot");
+                    loader.finish();
+                    if (preparing) {
+                        preparation.start(path, ram);
+                        continue;
+                    }
+                    preparation.image.validate(path.c_str());
+                    if (ApiDevices::count()) devices.save();
+                    vm.save(snap.saved);
+                    auto changed = preparation.image.complete(path.c_str(), snap.saved, ram);
+                    result = "+" + std::to_string(changed);
+                    have_paused_save = true;
+                } catch (const std::exception& e) {
+                    result = std::string("-") + e.what();
+                }
+            } else {
+                BusLock lock(vm.smp);
+                result = devices.control(request);
+            }
+            send_device_response(reply, result);
             continue;
         }
         else if (op == 'T') {
             // Consume the whole frame even if the sender must retry later.
             const auto byte = static_cast<unsigned char>(command(true));
+            BusLock lock(vm.smp);
             if (!vm.can_send()) {
                 send_all(reply, "F", 1);
                 continue;

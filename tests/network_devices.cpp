@@ -126,6 +126,22 @@ struct NetworkTest {
         EXPECT(rx() == 64 && !std::memcmp(frame, in, 64));
         frame[17] = 0x18;
         EXPECT(write(peer, frame, 64) == 64 && !submit(0));
+        // The frame has already left the host socket. Resetting the board
+        // destroys the held copy, so only the image can supply it again.
+        FILE* image = std::tmpfile();
+        EXPECT(image);
+        DeviceState save(fileno(image), false);
+        dev.snapshot(save);
+        save.finish();
+        dev.write(0x70, 0);
+        dev.patch(&off, nullptr);
+        dev.patch(&rate, nullptr);
+        DeviceState load(fileno(image), true);
+        dev.snapshot(load);
+        load.finish();
+        std::fclose(image);
+        dev.poll();
+        EXPECT(dev.active() && rings[0].next != rings[0].used);
         dev.patch(&off, nullptr);
         dev.poll();
         EXPECT(rings[0].next == rings[0].used && !std::memcmp(frame, in, 64));
@@ -147,7 +163,7 @@ struct NetworkTest {
         EXPECT(number(in+28) == ip && number(in+38) == client);
         std::memcpy(out, in+6, 6);
     }
-    string exchange(unsigned flags, const string& body) {
+    string exchange(unsigned flags, const string& body, bool deferred = false) {
         put16(out+12, 0x0800);
         auto h = out+14;
         auto tcp = h+20;
@@ -163,6 +179,7 @@ struct NetworkTest {
         std::memcpy(tcp+20, body.data(), body.size());
         EXPECT(tx(54 + body.size()));
         seq += body.size() + (flags == 2);
+        if (deferred) { EXPECT(!submit(0)); return {}; }
         unsigned n = rx();
         EXPECT(n >= 54 && n <= 1400 + 14);
         h = in+14;
@@ -225,7 +242,28 @@ struct NetworkTest {
         http(get + string(48, 'f'), 401);
         EXPECT(http(get + token, 200) == "\"x\"");
         dev.mmds(address, true, true, json);
+        NetRate once{}, off{};
+        once.ops = {1, 60000, 0};
+        dev.patch(&once, nullptr);
         EXPECT(http(get + token, 200) == "x");
+        // Leave a private MMDS response behind the RX limiter. It should
+        // remain deliverable on this VM, but never enter the device image.
+        dev.mmds(address, true, true, R"({"a/b":"private-response"})");
+        exchange(24, get + token + "\r\n\r\n", true);
+        FILE* image = std::tmpfile();
+        EXPECT(image);
+        DeviceState save(fileno(image), false);
+        dev.snapshot(save);
+        save.finish();
+        char bytes[4096];
+        ssize_t size = pread(fileno(image), bytes, sizeof(bytes), 0);
+        EXPECT(size > 0 && size < ssize_t(sizeof(bytes)));
+        EXPECT(string(bytes, size).find("private-response") == string::npos);
+        std::fclose(image);
+        dev.patch(&off, nullptr);
+        dev.poll();
+        EXPECT(rings[0].used == rings[0].next);
+        EXPECT(string(reinterpret_cast<char*>(in), 512).find("private-response") != string::npos);
         // Malformed packets to MMDS must never be emitted on the host TAP.
         EXPECT(tx(34));
         Byte peer_frame[512];

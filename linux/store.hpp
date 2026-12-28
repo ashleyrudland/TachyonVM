@@ -31,6 +31,21 @@ public:
 };
 void save_bundle(const char* path, const CpuState& cpu, const Ram& ram);
 void save_image(const char* path, const CpuState& cpu, const Ram& ram, bool live);
+#ifdef TACHYON_API
+// Hold an open reference across the controller's atomic rename. The initial
+// copy is deliberately not a valid checkpoint until a paused completion.
+class PreparedImage {
+    int fd = -1;
+public:
+    PreparedImage() = default;
+    PreparedImage(const PreparedImage&) = delete;
+    PreparedImage& operator=(const PreparedImage&) = delete;
+    ~PreparedImage();
+    void prepare(const char* path, const Ram& ram);
+    void validate(const char* path) const;
+    unsigned complete(const char* path, const CpuState& cpu, const Ram& ram);
+};
+#endif
 struct Loader {
     std::thread job;
     bool demand = false;

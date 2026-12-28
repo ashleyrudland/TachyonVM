@@ -70,6 +70,30 @@ void Balloon::reset() {
     due_ns_ = 0;
 }
 
+void Balloon::device_state(DeviceState& state) {
+    state.match(config_.amount_mib);
+    state.match(config_.stats_polling_interval_s);
+    state.match(stats_.target_pages);
+    state.value(stats_.actual_pages);
+    state.value(stats_.host_cmd);
+    state.value(stats_.guest_cmd);
+    state.value(stats_.valid);
+    state.require(!(stats_.valid & ~0xffffu));
+    for (auto& v : stats_.values) state.value(v);
+    state.value(last_run_);
+    state.value(acknowledge_);
+    // A statistics request holds its descriptor in the saved ring. Do not
+    // complete or resubmit it here. Resume the timer from its saved delay.
+    const uint64_t now = now_ns();
+    uint64_t wait = !due_ns_ ? 0 : due_ns_ > now ? due_ns_ - now : 1;
+    state.value(wait);
+    state.require(wait <= uint64_t(config_.stats_polling_interval_s) * 1000000000);
+    if (state.loading()) {
+        release_stats_ = false;
+        due_ns_ = wait ? now + wait : 0;
+    }
+}
+
 bool Balloon::resize(uint32_t mib) {
     if (!active() || mib > memory_.size / MiB || mib > UINT32_MAX / 256) return false;
     config_.amount_mib = mib;
@@ -205,6 +229,48 @@ Hotplug::Hotplug(Memory ram, HotplugConfig c, Memory region)
 
 bool Hotplug::accept_features(uint64_t accepted) const {
     return (accepted & Inaccessible) != 0;
+}
+
+void Hotplug::device_state(DeviceState& state) {
+    state.match(region_.base);
+    state.match(region_.size);
+    state.match(status_.block_size_mib);
+    state.match(status_.total_size_mib);
+    state.match(status_.slot_size_mib);
+    state.value(status_.plugged_size_mib);
+    state.value(status_.requested_size_mib);
+    state.value(usable_);
+    const uint64_t block = MiB * status_.block_size_mib;
+    state.require(usable_ <= region_.size && usable_ % (MiB * status_.slot_size_mib) == 0 &&
+                  status_.requested_size_mib <= status_.total_size_mib &&
+                  status_.requested_size_mib % status_.block_size_mib == 0);
+    state.bytes(blocks_.data(), unsigned(blocks_.size()));
+    uint64_t total = 0;
+    for (unsigned i = 0; i < blocks_.size(); ++i) {
+        if (!blocks_[i]) continue;
+        state.require(blocks_[i] == 1 && (i + 1) * block <= usable_);
+        total += block;
+    }
+    state.require(total == MiB * status_.plugged_size_mib);
+
+    // Preserve only plugged blocks. Each MiB has a bitmap of nonzero 16 KiB
+    // extents, so untouched bytes stay sparse in the fresh anonymous mapping.
+    constexpr unsigned page = 16384;
+    static const uint8_t zero[page]{};
+    for (unsigned i = 0; i < blocks_.size(); ++i) {
+        if (!blocks_[i]) continue;
+        for (uint64_t off = 0; off < block; off += MiB) {
+            auto* data = region_.ram + i * block + off;
+            uint64_t present = 0;
+            if (!state.loading()) {
+                for (unsigned j = 0; j < 64; ++j)
+                    if (std::memcmp(data + j * page, zero, page)) present |= 1ull << j;
+            }
+            state.value(present);
+            for (unsigned j = 0; j < 64; ++j)
+                if ((present >> j) & 1) state.bytes(data + j * page, page);
+        }
+    }
 }
 
 bool Hotplug::resize(uint32_t mib) {

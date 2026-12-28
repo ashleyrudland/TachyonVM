@@ -14,6 +14,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+API = ROOT / ("build/linux" if sys.platform == "linux" else "build") / "tachyonvm-api"
 sys.path.insert(0, str(ROOT))
 from linux import bench
 
@@ -60,7 +61,7 @@ class Guest(bench.Monitor):
 @contextlib.contextmanager
 def server(path):
     # Short, unique AF_UNIX pathname for each fresh server.
-    args = [sys.executable, "-B", "scripts/firecracker.py", "--api-sock", path,
+    args = [API, "--api-sock", path,
             "--id", "demo", "--log-path", "/dev/null"]
     with subprocess.Popen(args, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           bufsize=0, start_new_session=True) as proc, socket.socket(socket.AF_UNIX) as api:

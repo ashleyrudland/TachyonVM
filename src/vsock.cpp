@@ -353,6 +353,27 @@ bool Vsock::valid() const { return impl_->listener >= 0; }
 void Vsock::reset() {
     for (auto& peer : impl_->peers) peer.reset();
     impl_->reset_count = impl_->first_reset = 0;
+    reset_pending_ = reset_sent_ = false;
+}
+
+void Vsock::before_save() {
+    // Unix streams cannot be transferred to a clone. Signal one standard
+    // transport-reset event to both the paused VM and its future clones.
+    if (!active()) return;
+    for (auto& peer : impl_->peers) peer.reset();
+    impl_->reset_count = impl_->first_reset = 0;
+    if (reset_sent_ || reset_pending_) return;
+    reset_pending_ = true;
+    drain(2);
+}
+
+void Vsock::device_state(DeviceState& state) {
+    state.match(impl_->cid);
+    state.value(impl_->port);
+    state.require(impl_->port >= first_port && impl_->port <= last_port);
+    state.value(reset_pending_);
+    state.value(reset_sent_);
+    state.require(!reset_pending_ || !reset_sent_);
 }
 
 void Vsock::poll() {
@@ -372,7 +393,15 @@ uint32_t Vsock::config_read(unsigned offset, unsigned len) const {
 
 int Vsock::process(unsigned queue, Chain& chain) {
     if (queue == 0) return impl_->receive_at_guest(chain);
-    if (queue != 1) return -1; // no transport reset event during a normal boot
+    if (queue == 2) {
+        reset_sent_ = false;
+        if (!reset_pending_) return -1;
+        const uint32_t transport_reset = 0;
+        if (!chain.write(0, &transport_reset, 4)) return 0;
+        reset_pending_ = false;
+        reset_sent_ = true;
+        return 4;
+    }
     impl_->send_from_guest(chain);
     drain(0);
     return 0;

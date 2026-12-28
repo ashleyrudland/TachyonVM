@@ -1,150 +1,198 @@
-"""Exercise snapshot file operations and lifecycle failures without a hypervisor."""
+"""Exercise the native HTTP server's checkpoint files with a stub vCPU worker."""
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import firecracker as api
-
-
-class Memory:
-    """Stand in for the worker only. All metadata and file operations are real."""
-    payload = b"snapshot A"
-
-    def save(self, staging):
-        image = staging / "image"
-        image.write_bytes(self.payload)
-        return image
+from api_stub import server
 
 
 class Snapshots(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.state = self.root / "state"
-        self.image = self.root / "ram"
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp", prefix="api-save-")))
+        self.out = self.root / "snapshots"
+        self.out.mkdir()
+        self.state = self.out / "state"
+        self.image = self.out / "ram"
         self.files = dict(snapshot_path=str(self.state), mem_file_path=str(self.image))
-        self.vm = api.Instance("source")
-        self.vm.state, self.vm.worker = "Paused", Memory()
+        self.kernel = self.root / "Image"
+        self.kernel.write_bytes(b"test kernel")
+        self.vm = stack.enter_context(server(self.root / "source.sock"))
+        self.vm.request("PUT", "/boot-source", {"kernel_image_path": str(self.kernel)})
+        self.boot = self.vm.request("GET", "/vm/config")["boot-source"]
+
+    def start(self, paused=True):
+        self.vm.request("PUT", "/actions", {"action_type": "InstanceStart"})
+        if paused:
+            self.vm.request("PATCH", "/vm", {"state": "Paused"})
+
+    def save(self, status=204, **changes):
+        return self.vm.request("PUT", "/snapshot/create", dict(self.files, **changes), status)
+
+    def pair(self):
+        return self.state.read_bytes(), self.image.read_bytes()
 
     def test_requires_pause_and_full(self):
-        self.vm.state = "Running"
-        with self.assertRaisesRegex(ValueError, "Pause"):
-            self.vm.save(self.files)
-        self.vm.state = "Paused"
+        self.start(paused=False)
+        self.assertIn("Pause", self.save(400)["fault_message"])
+        self.vm.request("PATCH", "/vm", {"state": "Paused"})
         for bad in (dict(snapshot_type="Diff"), dict(sync_snapshot_files=1), dict(other=True)):
-            with self.assertRaises(ValueError):
-                self.vm.save(dict(self.files, **bad))
-        self.assertEqual(list(self.root.iterdir()), [])
+            with self.subTest(bad=bad):
+                self.save(400, **bad)
+        self.assertEqual(list(self.out.iterdir()), [])
 
     def test_restore_and_overwrite(self):
-        self.vm.boot = dict(kernel_image_path="missing-kernel", initrd_path=None, boot_args=None)
-        self.vm.save(self.files)
+        self.vm.request("PUT", "/machine-config", {"vcpu_count": 2, "mem_size_mib": 256})
+        self.start()
+        self.save()
+        first = self.pair()
+        self.vm.payload = b"snapshot B"
+        self.save(sync_snapshot_files=False)
+        self.assertNotEqual(self.state.read_bytes(), first[0])
+        self.assertNotEqual(self.image.read_bytes(), first[1])
+        self.assertEqual(self.image.read_bytes(), self.vm.payload)
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o600)
-        self.vm.worker.payload = b"snapshot B"
-        self.vm.save(self.files)
-        self.assertEqual(self.image.read_bytes(), b"snapshot B")
+        self.kernel.unlink()  # A restored VM does not need the original boot files.
         for auto in (False, True):
-            restored = api.Instance("target")
-            with patch.object(api, "Worker") as worker:
-                restored.load(dict(self.files, resume_vm=auto, enable_diff_snapshots=False))
-                worker.assert_called_once_with(None, restored.stop, self.image, not auto, None, None, ram_mib=api.DEFAULTS["mem_size_mib"])
-                self.assertEqual(restored.state, "Running" if auto else "Paused")
-                config = restored.dispatch("GET", "/vm/config", {})
-                self.assertEqual(config["boot-source"], self.vm.boot)
+            with self.subTest(auto=auto), server(self.root / "target.sock") as vm:
+                vm.request("PUT", "/snapshot/load", dict(self.files, resume_vm=auto, enable_diff_snapshots=False))
+                self.assertEqual(vm.launch["op"], "L" if auto else "H")
+                self.assertEqual(vm.launch["restored"], self.vm.payload)
+                self.assertEqual((vm.launch["ram_mib"], vm.launch["cpus"]), (256, 2))
+                self.assertEqual(vm.request("GET", "/")["state"], "Running" if auto else "Paused")
+                config = vm.request("GET", "/vm/config")
+                self.assertEqual(config["boot-source"], self.boot)
                 self.assertIs(config["machine-config"]["smt"], False)
                 self.assertEqual(config["machine-config"]["mem_backend"]["backend_type"], "File")
 
-    def test_optional_device_snapshot_does_not_replace_a_good_pair(self):
-        self.vm.save(self.files)
-        original = self.state.read_bytes(), self.image.read_bytes()
-        self.vm.devices.put("entropy", None, {}, 128)
-        self.vm.worker.payload = b"unrestorable"
-        with self.assertRaisesRegex(ValueError, "virtio devices"):
-            self.vm.save(self.files)
-        self.assertEqual((self.state.read_bytes(), self.image.read_bytes()), original)
+    def test_missing_device_state_does_not_replace_a_good_pair(self):
+        self.vm.request("PUT", "/entropy", {})
+        self.start()
+        self.save()
+        original = self.pair()
+        self.vm.payload = b"unrestorable"
+        self.vm.device_state = b""
+        self.assertIn("Incomplete", self.save(400)["fault_message"])
+        self.assertEqual(self.pair(), original)
+        with server(self.root / "target.sock") as vm:
+            vm.request("PUT", "/snapshot/load", self.files)
+            self.assertEqual(vm.launch["restored"], original[1])
+            self.assertTrue(vm.launch["state"])
+            self.assertTrue(original[0].endswith(vm.launch["state"]))
 
     def test_mixed_pair_or_invalid_backend(self):
-        self.vm.save(self.files)
-        fresh = api.Instance("target")
+        self.start()
+        self.save()
+        state, image = self.pair()
         backend = dict(backend_type="File", backend_path=str(self.image))
         modern = dict(snapshot_path=str(self.state), mem_backend=backend)
-        with patch.object(api, "Worker") as worker:
+        with server(self.root / "target.sock") as vm:
             for bad in (dict(self.files, mem_backend=backend), dict(modern, resume_vm=1),
                         dict(modern, mem_backend=dict(backend, backend_type="Uffd")),
                         dict(modern, network_overrides=[{}]), dict(modern, huge_pages="2M")):
-                with self.assertRaises(ValueError):
-                    fresh.load(bad)
-            self.image.write_bytes(b"snapshot B")
-            with self.assertRaisesRegex(ValueError, "do not match"):
-                fresh.load(modern)
-            self.state.write_bytes(b"\0" * (api.LIMIT + 1))
-            with self.assertRaisesRegex(ValueError, "Invalid snapshot"):
-                fresh.load(modern)
-            self.assertEqual(fresh.state, "Not started")
-            worker.assert_not_called()
+                with self.subTest(bad=bad):
+                    vm.request("PUT", "/snapshot/load", bad, 400)
+            self.image.write_bytes(bytes([image[0] ^ 1]) + image[1:])
+            error = vm.request("PUT", "/snapshot/load", modern, 400)
+            self.assertIn("do not match", error["fault_message"])
+            self.image.write_bytes(image)
+            for bad in (b"", b"\0" * 4, b"\xff" * 4, state[:-1], state + b"extra"):
+                self.state.write_bytes(bad)
+                vm.request("PUT", "/snapshot/load", modern, 400)
+            self.assertEqual(vm.request("GET", "/")["state"], "Not started")
+            self.assertIsNone(vm.launch)
+            self.state.write_bytes(state)
+            vm.request("PUT", "/snapshot/load", modern)
+            self.assertEqual(vm.launch["restored"], image)
 
     def test_failure_to_publish_state_preserves_both_old_files(self):
-        self.vm.save(self.files)
-        old = self.state.read_bytes(), self.image.read_bytes()
-        self.vm.worker.payload = b"new checkpoint"
-        replace = Path.replace
-
-        def fail_state(src, dst):
-            if Path(dst) == self.state:
-                raise OSError("simulated state rename error")
-            return replace(src, dst)
-
-        with patch.object(Path, "replace", fail_state):
-            with self.assertRaisesRegex(OSError, "simulated"):
-                self.vm.save(self.files)
-        self.assertEqual(old, (self.state.read_bytes(), self.image.read_bytes()))
-        self.assertEqual(set(self.root.iterdir()), {self.image, self.state})
+        self.start()
+        self.save()
+        old = self.pair()
+        self.vm.payload = b"new checkpoint"
+        # Unlink the open metadata staging file on 'S'. Its writes succeed,
+        # then the second rename fails after the RAM image has been replaced.
+        self.vm.unlink_staging = self.out
+        error = self.save(400)
+        self.assertIn("publish snapshot metadata", error["fault_message"])
+        self.assertEqual(self.pair(), old)
+        self.assertEqual(set(self.out.iterdir()), {self.image, self.state})
+        self.image.unlink()
+        self.state.unlink()
+        self.save(400)
+        self.assertEqual(list(self.out.iterdir()), [])
 
     def test_cannot_alias_destinations(self):
+        self.start()
+        alias = self.root / "alias"
+        alias.symlink_to(self.out)
+        self.save(400, snapshot_path=str(alias / self.image.name))
+        self.assertFalse(self.image.exists())
         self.image.write_bytes(b"original")
         for name in ("same", "symlink", "hardlink"):
-            state = self.root / name
+            state = self.out / name
             if name == "same":
                 state = self.image
             elif name == "symlink":
                 state.symlink_to(self.image)
             else:
                 os.link(self.image, state)
-            with self.assertRaises(ValueError):
-                self.vm.save(dict(self.files, snapshot_path=str(state)))
+            self.save(400, snapshot_path=str(state))
             self.assertEqual(self.image.read_bytes(), b"original")
 
+    def test_case_insensitive_destinations_before_creation(self):
+        if not (self.root / "IMAGE").exists():
+            self.skipTest("Case-sensitive volume")
+        self.start()
+        self.save(400, snapshot_path=str(self.out / "RAM"))
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_destination_cannot_replace_guest_disk(self):
+        disk = self.root / "disk"
+        disk.write_bytes(b"d" * 512)
+        os.link(disk, self.image)
+        self.vm.request("PUT", "/drives/data", dict(drive_id="data", path_on_host=str(disk),
+                                                   is_root_device=False))
+        self.start()
+        self.save(400)
+        self.assertTrue(self.image.samefile(disk))
+        self.assertFalse(self.state.exists())
+
     def test_private_metadata_and_cross_directory_rename(self):
-        self.vm.boot = {"kernel_image_path": "kernel-name"}
-        self.vm.mmds = {"private": "metadata-never-saved"}
-        self.vm.logger = {"log_path": "local-log-name"}
+        self.vm.request("PUT", "/mmds", {"private": "metadata-never-saved"})
+        self.vm.request("PUT", "/logger", {"log_path": str(self.root / "local-log-name")})
+        self.start()
         other = self.root / "other"
         other.mkdir()
-        self.vm.save(dict(self.files, mem_file_path=str(other / "image")))
-        self.assertEqual((other / "image").read_bytes(), self.vm.worker.payload)
-        state = self.state.read_text()
-        self.assertNotIn(str(self.root), state)
-        self.assertEqual(json.loads(state)["boot-source"], self.vm.boot)
-        self.assertNotIn("metadata-never-saved", state)
-        self.assertNotIn("local-log-name", state)
+        self.save(mem_file_path=str(other / "image"))
+        self.assertEqual((other / "image").read_bytes(), self.vm.payload)
+        state = self.state.read_bytes()
+        end = 4 + int.from_bytes(state[:4], "little")
+        doc = json.loads(state[4:end])
+        self.assertEqual(doc["boot-source"], self.boot)
+        self.assertNotIn(bytes(self.out), state)
+        self.assertNotIn(b"metadata-never-saved", state)
+        self.assertNotIn(b"local-log-name", state)
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(json.loads(state)["format"], api.FORMAT)
+        self.assertTrue(doc["format"].startswith("TachyonVM-2/"))
+        self.assertEqual(state[end:], self.vm.payload)
 
     def test_failed_worker_start_leaves_instance_fresh(self):
-        self.vm.save(self.files)
-        fresh = api.Instance("target")
-        with patch.object(api, "Worker", side_effect=RuntimeError("bad image")):
-            with self.assertRaisesRegex(RuntimeError, "bad image"):
-                fresh.load(self.files)
-        self.assertIsNone(fresh.worker)
-        self.assertEqual(fresh.machine, api.DEFAULTS)
-        self.assertEqual(fresh.state, "Not started")
+        self.start()
+        self.save()
+        with server(self.root / "target.sock") as vm:
+            before = vm.request("GET", "/vm/config")
+            vm.fail_start = True
+            vm.request("PUT", "/snapshot/load", self.files, 400)
+            self.assertEqual(vm.request("GET", "/vm/config"), before)
+            self.assertEqual(vm.request("GET", "/")["state"], "Not started")
+            vm.fail_start = False
+            vm.request("PUT", "/snapshot/load", self.files)
+            self.assertEqual(vm.request("GET", "/")["state"], "Paused")
 
 
 if __name__ == "__main__":

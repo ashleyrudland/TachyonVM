@@ -4,6 +4,8 @@
 
 #ifdef TACHYON_API
 #include "power.hpp"
+#include <memory>
+#include <mutex>
 #endif
 
 namespace tachyon {
@@ -29,18 +31,35 @@ struct SerialState {
     uint8_t fifo[16], head, count;
 };
 
-// An opaque, host-specific image for one ARM64 vCPU and its devices.
+// Host-specific CPU and device state. The API board has one redistributor,
+// CPU interface and register bank per core, with a single shared distributor.
+#ifdef TACHYON_API
+struct CoreState {
+    uint64_t offset, reg[35], sys[102], icc[9];
+    alignas(16) uint8_t simd[32][16];
+    uint64_t redistributor[14];
+    uint64_t entry, context;
+    uint32_t phase;
+};
+struct CpuState : CoreState {
+    uint64_t ticks;
+    SerialState serial;
+    uint64_t distributor[1422];
+    PowerButton power;
+    unsigned count, memory_mib;
+    CoreState peers[7];
+};
+static_assert(sizeof(CpuState) <= 32 * 1024);
+#else
 struct CpuState {
     uint64_t ticks, offset;
     uint64_t reg[35], sys[102], icc[9];
     alignas(16) uint8_t simd[32][16];
     SerialState serial;
     uint64_t distributor[1422], redistributor[14];
-#ifdef TACHYON_API
-    PowerButton power;
-#endif
 };
 static_assert(sizeof(CpuState) <= 16 * 1024);
+#endif
 
 class Machine {
 public:
@@ -58,6 +77,13 @@ public:
 #ifdef TACHYON_API
     PowerButton power;
     class ApiDevices* devices = nullptr;
+    // Guest entries run concurrently. UART, traps, host controls and all
+    // device access share this lock, which is never held across guest entry.
+    std::mutex io;
+    void pause_peers();
+    void resume_peers();
+    void (*serial_out)(char) = nullptr;
+    unsigned cpus() const;
     bool can_send() const { return uart_.count < sizeof(uart_.fifo); }
 #endif
 
@@ -70,6 +96,11 @@ public:
     void* opaque = nullptr;
 
 private:
+#ifdef TACHYON_API
+    struct Team;
+    std::unique_ptr<Team> team_;
+    int run_core(unsigned index);
+#endif
     uint64_t id_{};
     void* exit_{};
     SerialState uart_{};

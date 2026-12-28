@@ -29,6 +29,7 @@ private:
     std::unique_ptr<Impl> impl_;
     uint32_t config_read(unsigned, unsigned) const override;
     int process(unsigned, Chain&) override;
+    void device_state(DeviceState&) override;
     void reset() override;
     friend struct NetworkTest; // Exercise the same datapath with a datagram pair.
     NetworkDevice(Memory, int owned_fd, const std::string&, unsigned);

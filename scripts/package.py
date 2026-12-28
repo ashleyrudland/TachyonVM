@@ -35,7 +35,8 @@ def linux_binaries():
     checksums = []
     architectures = {"x86_64": 62, "aarch64": 183}
     for prefix, filename in (("tachyonvm-", "builds.sha256"),
-                             ("tachyonvm-api-worker-", "api-builds.sha256")):
+                             ("tachyonvm-api-worker-", "api-builds.sha256"),
+                             ("tachyonvm-api-", "api-server-builds.sha256")):
         manifest = (ROOT / "results/linux" / filename).read_text().splitlines()
         expected = {name: sha for sha, name in (line.split() for line in manifest)}
         if set(expected) != {prefix + arch for arch in architectures} or len(manifest) != 2:

@@ -4,6 +4,8 @@ A **tachyon** is a hypothetical particle that travels faster than light in a vac
 
 TachyonVM is a C++ microVM monitor for Linux KVM and Apple silicon. It can save a running Linux guest and restore it in a fresh process. The [Linux build](linux/README.md) uses FTLC. TachyonVM is [MIT licensed](LICENSE) and supports [Firecracker lifecycle and device requests](#firecracker-api) over a Unix socket.
 
+Choose the build for your workload. The **benchmark monitor** is about 137 kB on Linux and runs a one-vCPU guest over a serial console. The **[C++ HTTP server and worker](#firecracker-api)** together are about 703 kB on ARM64 and 786 kB on x86-64. They support 1–8 vCPUs and snapshots with attached devices. Both builds are for trusted workloads. See [isolation and limits](scripts/firecracker.md#isolation-and-trust).
+
 ## Sandbox speed comparison
 
 ### Time to first guest reply
@@ -219,28 +221,28 @@ TachyonVM has no hosted result in that test. Local restores exclude network tran
 
 ## Getting started
 
-Use trusted guest images and checkpoints. This research monitor has one vCPU and a serial console. It lacks the isolation controls needed to host untrusted tenants.
+Use trusted guest images, clients and checkpoints. For Linux API workers, TachyonVM drops capabilities and applies a seccomp filter. Pass `--sandbox-dir` to restrict filesystem access with Landlock. The project has no production jailer or independent isolation audit. Keep untrusted tenants off this host.
 
 On Linux x86-64 or ARM64, run `make test` to build and check the codec and snapshot store. Run `make kvm-check` to verify access to `/dev/kvm`. See the [Linux instructions](linux/README.md) for dependencies, supported hosts and full guest tests. On Apple silicon, follow the [macOS instructions](#apple-silicon-and-hypervisorframework).
 
 ## Firecracker API
 
-Run `make api guest` and then `python3 -B tests/api_guest.py` to boot a Linux guest, take a full snapshot and restore it twice through the [Firecracker v1.19](https://github.com/firecracker-microvm/firecracker/blob/v1.19.0/src/firecracker/swagger/firecracker.yaml) HTTP interface.
+The [native C++ server](src/api/main.cpp) speaks HTTP over a private Unix socket. FTLC compiles the server on Linux and Apple silicon. The server and worker run without Python. Start one server per VM.
 
 ```sh
 make api
 run_dir=$(mktemp -d)
+api=build/tachyonvm-api
+if [ "$(uname -s)" = Linux ]; then api=build/linux/tachyonvm-api; fi
 echo "$run_dir/vm.sock"
-python3 -B scripts/firecracker.py --api-sock "$run_dir/vm.sock" --id demo
+"$api" --api-sock "$run_dir/vm.sock" --id demo
 ```
 
-TachyonVM implements the same **36 of 45 Firecracker v1.19 method and path combinations** as [BloodVM 0.1.0](https://github.com/Deepam02/bloodvm/blob/da15244a9f85af3a433de4ce1bbb3e2601c53dc9/vmm/api/request.blood). Individual settings and response bodies still differ. See the [three-way comparison](results/linux/api.md) and the [API guide](scripts/firecracker.md) for exact requests, examples and limits.
+TachyonVM implements the same **36 of 45 Firecracker v1.19 operations** as [BloodVM 0.1.0](https://github.com/Deepam02/bloodvm/blob/da15244a9f85af3a433de4ce1bbb3e2601c53dc9/vmm/api/request.blood). In the [three-way guest test](results/linux/api.md), both matched Firecracker on 41/41 HTTP statuses and 36/41 response bodies. The five differences were instance identity responses. This sample does not establish compatibility with every setting or client.
 
-The optional HTTP server uses Python 3.9+ and its standard library. A native C++ worker runs one vCPU with 64–512 MiB of base memory. It provides block drives, persistent memory, entropy, vsock, ballooning and memory hotplug. Linux also supports TAP networking with guest MMDS V1 and V2. Run `make api-device-test` to exercise the devices from Linux inside the VM.
+Configure 1–8 vCPUs, 64–512 MiB of base RAM, block drives, persistent memory, entropy, vsock, ballooning and memory hotplug. Linux also supports TAP networking, guest MMDS V1 and V2, snapshot preparation and working-set hints. A paused Full snapshot saves CPU, RAM and device state. Copy external disk and pmem files while paused. Use the same build and platform for restore, then reconnect streams and repopulate metadata. See the [API guide](scripts/firecracker.md) for a runnable example and limits.
 
-**Snapshots currently require a VM with no optional virtio devices.** Use Full snapshot pairs with the same TachyonVM build and architecture. Firecracker binary snapshots and differential saves are unsupported. Keep the socket and snapshots private and use trusted inputs.
-
-The default native targets build separately. Both Linux native executables were rebuilt and matched the [existing checksums](results/linux/builds.sha256) byte for byte. The HTTP path has its own process startup and request overhead. The timing tables above measure the native path.
+Run `make api-guest-test api-smp-test api-device-test` to exercise real Linux guests. On Apple silicon, [31 paired trials](results/api-timing.md) against the previous Python frontend reduced p95 API startup from **74.36 to 7.06 ms** and p95 first guest reply after load from **13.60 to 11.08 ms**. The Linux benchmark tables above measure the separate native protocol. Both Linux benchmark binaries still match their [published checksums](results/linux/builds.sha256).
 
 ## Linux KVM
 
@@ -373,7 +375,7 @@ The paired runs use macOS Hypervisor.framework, local storage, one vCPU, and a w
 
 The linked post compares BloodVM against Firecracker on nested Linux KVM. The [upstream status table](https://github.com/Deepam02/bloodvm/blob/da15244a9f85af3a433de4ce1bbb3e2601c53dc9/docs/status.md) limits BloodVM’s prepared snapshots to KVM. The local live comparison therefore uses its macOS Full path. Differences in hypervisor, CPU, storage, API and the breadth of emulated devices affect the numbers. No Firecracker speedup was measured here.
 
-The snapshot monitor implements one vCPU, an initramfs and a serial console. Startup, disk and ICMP use separate executables sharing the C++ HVF driver. The snapshot format omits those optional devices. The [optional API](#firecracker-api) supports the snapshot monitor’s lifecycle. There is no production isolation layer. Use only trusted local images and checkpoints. The binary format is tied to this board and build. It validates layout and bounds but has no authenticated integrity protection. ARM64 register selection and device behaviour draw on BloodVM under its [MIT license](LICENSES/BloodVM.txt).
+The benchmark monitor uses one vCPU, an initramfs and a serial console. Startup, disk and ICMP benchmarks have separate executables sharing the C++ HVF driver. The [API worker](#firecracker-api) adds multiple vCPUs and device snapshots on Apple silicon. Linux TAP, seccomp and Landlock are specific to Linux hosts. Use trusted local images and checkpoints. The binary format is tied to this board and build and has no authenticated integrity protection. ARM64 register selection and device behaviour draw on BloodVM under its [MIT license](LICENSES/BloodVM.txt).
 
 ## License
 

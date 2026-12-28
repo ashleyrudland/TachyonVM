@@ -98,19 +98,24 @@ int main(void) {
     expect_byte(udp, 'b');
     puts("ok host TAP exchange");
     char get[512] = "GET /message HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n";
-    if (strstr(args, "t.v2=1")) {
-        request(get, 401);
-        const char *token = request("PUT /latest/api/token HTTP/1.1\r\nHost: 169.254.169.254\r\n"
-                                    "X-metadata-token-ttl-seconds: 120\r\n\r\n", 200);
-        CHECK(*token && strlen(token) < 256);
-        snprintf(get, sizeof(get), "GET /message HTTP/1.1\r\nHost: 169.254.169.254\r\n"
-                 "X-metadata-token: %s\r\n\r\n", token);
+    for (int restored = 0; restored <= 1; ++restored) {
+        if (strstr(args, "t.v2=1")) {
+            // First a missing token, then the original instance's token.
+            // Both must be unauthorized. Obtain a fresh token after restore.
+            request(get, 401);
+            const char *token = request("PUT /latest/api/token HTTP/1.1\r\nHost: 169.254.169.254\r\n"
+                                        "X-metadata-token-ttl-seconds: 120\r\n\r\n", 200);
+            CHECK(*token && strlen(token) < 256);
+            snprintf(get, sizeof(get), "GET /message HTTP/1.1\r\nHost: 169.254.169.254\r\n"
+                     "X-metadata-token: %s\r\n\r\n", token);
+        }
+        CHECK(!strcmp(request(get, 200), restored ? "reloaded" : "before"));
+        puts(restored ? "ok restored guest metadata" : "ok guest metadata");
+        fflush(stdout);
+        // The same connected UDP socket waits across the full VM restore.
+        CHECK(send(udp, restored ? "r" : "c", 1, 0) == 1);
+        expect_byte(udp, restored ? 'd' : 's');
     }
-    CHECK(!strcmp(request(get, 200), "before"));
-    puts("ok guest metadata");
-    // Wait for the host's rate-limit and MMDS patches before sending a pair.
-    CHECK(send(udp, "c", 1, 0) == 1);
-    expect_byte(udp, 'd');
     CHECK(send(udp, "1", 1, 0) == 1 && send(udp, "2", 1, 0) == 1);
     expect_byte(udp, 'e');
     CHECK(!strcmp(request(get, 200), "after"));

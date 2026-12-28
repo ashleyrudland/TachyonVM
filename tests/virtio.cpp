@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <stdexcept>
 #include <unistd.h>
 #ifdef TACHYON_VSOCK_TEST
 #include "vsock.hpp"
@@ -23,6 +24,32 @@ void check(bool ok, int line) {
     }
 }
 #define EXPECT(ok) check((ok), __LINE__)
+
+struct Image {
+    FILE* stream = std::tmpfile();
+    int fd;
+    explicit Image(Device& d) {
+        EXPECT(stream);
+        fd = fileno(stream);
+        save(d);
+    }
+    ~Image() { std::fclose(stream); }
+    void save(Device& d) {
+        DeviceState out(fd, false);
+        d.snapshot(out);
+        out.finish();
+    }
+    void load(Device& d) {
+        DeviceState in(fd, true);
+        d.snapshot(in);
+        in.finish();
+    }
+    void reject(Device& d) {
+        try { load(d); }
+        catch (const std::runtime_error&) { return; }
+        EXPECT(false);
+    }
+};
 
 void input_devices() {
     tachyon::Keyboard keyboard;
@@ -164,6 +191,19 @@ void disk(const char* first, const char* second) {
     EXPECT(!dev.replace("/") && !dev.irq() && dev.read(0x100) == 2);
     EXPECT(dev.replace(second) && dev.read(0x100) == 1);
     EXPECT(dev.read(0x60) == 2 && dev.read(0xfc) == 1);
+    {
+        Image image(dev);
+        Ring copy = r;
+        Block wrong(copy.mem(), first, false, true);
+        image.reject(wrong); // Different capacity.
+        Block restored(copy.mem(), second, false, true);
+        image.load(restored);
+        EXPECT(restored.active() && restored.read(0x60) == 2 && restored.read(0xfc) == 1);
+        restored.write(0x64, 2);
+        copy.request(0, 0);
+        copy.complete(restored, 513);
+        EXPECT(!copy.data[1024]);
+    }
     dev.write(0x64, 2);
     r.flags = 1;
     r.request(0, 0);
@@ -214,6 +254,31 @@ void entropy() {
     r.complete(rng, 64);
     r.submit(rng);
     EXPECT(r.used == 3 && !rng.irq());
+    {
+        Image image(rng);
+        Ring copy = r;
+        Entropy clone(copy.mem());
+        clone.set_rate(0, 0, 0, 1, 60000, 1);
+        image.load(clone);
+        clone.poll();
+        EXPECT(copy.used == 3 && !clone.irq());
+        clone.set_rate(0, 0, 0, 0, 0, 0);
+        EXPECT(copy.used == 4 && clone.irq());
+        // Corruption, appended garbage and truncation are distinct failures.
+        auto end = lseek(image.fd, 0, SEEK_END);
+        uint8_t v = 0;
+        Entropy invalid(copy.mem());
+        invalid.set_rate(0, 0, 0, 1, 60000, 1);
+        EXPECT(end > 8 && pread(image.fd, &v, 1, end - 1) == 1);
+        v ^= 1;
+        EXPECT(pwrite(image.fd, &v, 1, end - 1) == 1);
+        image.reject(invalid);
+        image.save(rng);
+        EXPECT(pwrite(image.fd, &v, 1, end) == 1);
+        image.reject(invalid);
+        EXPECT(!ftruncate(image.fd, end - 3));
+        image.reject(invalid);
+    }
     // Replacing a limit must release a stalled chain. The next request
     // then completes through polling alone once that bucket refills.
     rng.set_rate(64, 20, 0, 0, 0, 0);
@@ -254,7 +319,7 @@ int host_socket(const std::string& path, bool server) {
 }
 
 void streams(const std::string& path) {
-    Ring rings[2]{};
+    Ring rings[3]{};
     Ring& rx = rings[0];
     Ring& tx = rings[1];
     Vsock vs({rx.mem().ram, base, sizeof(rings)}, 7, path);
@@ -264,7 +329,14 @@ void streams(const std::string& path) {
     rx.attach(vs, false);
     tx.region = sizeof(Ring);
     tx.queue(vs, 1);
+    auto& event = rings[2];
+    event.region = 2 * sizeof(Ring);
+    event.queue(vs, 2);
     vs.write(0x70, 15);
+    event.data[0] = 0xff;
+    event.desc[0] = {event.addr(event.data), 4, 2, 0};
+    event.submit(vs, 2);
+    EXPECT(!event.used);
     struct Header {
         uint64_t src, dst;
         uint32_t sport, dport, len;
@@ -314,7 +386,27 @@ void streams(const std::string& path) {
     send_packet(7, "");
     receive(6);
     EXPECT(h.fwd == 4);
-    send_packet(3, "");
+    Image image(vs);
+    EXPECT(event.used == 1 && event.results[0].len == 4 && !event.data[0]);
+    EXPECT(recv(client, buf, sizeof(buf), MSG_DONTWAIT) == 0);
+    image.save(vs); // Repeated save during one pause cannot emit another event.
+    EXPECT(event.used == 1);
+    Ring clone[3];
+    std::memcpy(clone, rings, sizeof(rings));
+    Vsock restored({clone[0].mem().ram, base, sizeof(clone)}, 7, path + "_new");
+    EXPECT(restored.valid());
+    image.load(restored);
+    EXPECT(restored.active() && restored.irq());
+    clone[2].submit(restored, 2);
+    EXPECT(clone[2].used == 1);
+    int next = host_socket(path + "_new", false);
+    EXPECT(write(next, "CONNECT 7000\n", 13) == 13);
+    clone[0].submit(restored);
+    for (int i = 0; i < 50 && clone[0].used != clone[0].avail; ++i) restored.poll();
+    EXPECT(clone[0].used == clone[0].avail);
+    std::memcpy(&h, clone[0].data, 44);
+    EXPECT(h.sport == host + 1 && h.op == 1);
+    close(next);
     close(client);
 
     guest = 12000;

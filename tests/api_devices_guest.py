@@ -50,8 +50,8 @@ class Probe:
         self.vm = vm
         self.log = b""
 
-    def marker(self, name):
-        deadline = time.monotonic() + 20
+    def marker(self, name, timeout=20):
+        deadline = time.monotonic() + timeout
         line = name.encode() + b"\n"
         while line not in self.log:
             if time.monotonic() >= deadline:
@@ -144,13 +144,14 @@ def echo(path):
             inbound.sendall(b"pong")
 
 
-def run(vm, root, devices, image, initrd):
+def boot_devices(vm, root, devices, image, initrd, *, cpus=1, snapshot=False):
     def put(route, **data):
         vm.call(wire.request(route, **data))
 
-    probe = Probe(vm)
-    put("/machine-config", vcpu_count=1, mem_size_mib=512)
-    args = wire.ARGS
+    put("/machine-config", vcpu_count=cpus, mem_size_mib=512)
+    args = wire.ARGS + f" t.cpus={cpus}"
+    if snapshot:
+        args += " t.snapshot=1"
     for name, mib in (("disk", 8), ("pmem", 4)):
         if name not in devices:
             continue
@@ -183,6 +184,9 @@ def run(vm, root, devices, image, initrd):
     put("/boot-source", kernel_image_path=str(image), initrd_path=str(initrd), boot_args=args)
     put("/actions", action_type="InstanceStart")
     vm.state("Running")
+
+
+def exercise_io(probe, root, devices):
     for name in ("disk", "pmem"):
         if name in devices:
             probe.marker("ok " + name + "-write-read")
@@ -206,13 +210,20 @@ def run(vm, root, devices, image, initrd):
         probe.marker("ok vsock-echo")
         probe.marker("ok vsock-connect")
     probe.marker("guest waiting")
+
+
+def run(vm, root, devices, image, initrd):
+    boot_devices(vm, root, devices, image, initrd)
+    probe = Probe(vm)
+    probe.marker("ok cpu-count")
+    exercise_io(probe, root, devices)
     if "balloon" in devices:
         probe.balloon()
     if "hotplug" in devices:
         probe.hotplug()
     if "power" in devices:
         probe.marker("ok power-listening")
-        put("/actions", action_type="SendCtrlAltDel")
+        vm.call(wire.request("/actions", action_type="SendCtrlAltDel"))
         probe.marker("ok power-press-release")
     probe.marker("guest done")
 

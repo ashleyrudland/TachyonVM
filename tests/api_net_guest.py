@@ -15,14 +15,14 @@ import socket
 import struct
 import tempfile
 
-from api_guest import ASSETS, ROOT, server, wire
+from api_guest import ASSETS, ROOT, bench, server, wire
 from api_devices_guest import Probe
 
 HOST = "192.0.2.1"
 GUEST = "192.0.2.2"
 
 
-def run(vm, tap, udp, initrd, version):
+def configure(vm, tap, udp, initrd, version):
     def put(route, **data):
         vm.call(wire.request(route, **data))
 
@@ -45,7 +45,11 @@ def run(vm, tap, udp, initrd, version):
     put("/boot-source", kernel_image_path=str(ASSETS / "Image"), initrd_path=str(initrd),
         boot_args=f"{wire.ARGS} ipv6.disable=1 t.port={port} t.v2={int(v2)}")
     put("/actions", action_type="InstanceStart")
-    probe = Probe(vm)
+
+
+def run(root, tap, udp, initrd, version):
+    image = root / version
+    probe = None
 
     def expect(want, source=None):
         packet, addr = udp.recvfrom(512)
@@ -54,31 +58,49 @@ def run(vm, tap, udp, initrd, version):
         return addr
 
     try:
-        guest = expect(b"a")
-        udp.sendto(b"b", guest)
-        probe.marker("ok host TAP exchange")
-        probe.marker("ok guest metadata")
-        expect(b"c", guest)
-        probe.patch("/mmds", message="after")
+        with server(root / "start.sock") as vm:
+            configure(vm, tap, udp, initrd, version)
+            probe = Probe(vm)
+            guest = expect(b"a")
+            udp.sendto(b"b", guest)
+            probe.marker("ok host TAP exchange")
+            probe.marker("ok guest metadata")
+            expect(b"c", guest)
+            vm.call(wire.PAUSE)
+            vm.call(bench.save_packet(image))
 
-        def rate(size, ms):
-            probe.patch("/network-interfaces/eth0", iface_id="eth0",
-                        tx_rate_limiter={"ops": {"size": size, "refill_time": ms}})
+        with server(root / "restore.sock") as vm:
+            vm.call(wire.request("/snapshot/load", snapshot_path=str(image) + ".state",
+                                 mem_backend={"backend_path": str(image), "backend_type": "File"},
+                                 network_overrides=[{"iface_id": "eth0", "host_dev_name": tap}]))
+            vm.state("Paused")
+            probe = Probe(vm)
+            # A restored instance receives a fresh store and fresh V2 sessions.
+            vm.call(wire.request("/mmds", message="reloaded"))
+            vm.call(wire.RESUME)
+            udp.sendto(b"s", guest)
+            probe.marker("ok restored guest metadata")
+            expect(b"r", guest)
+            probe.patch("/mmds", message="after")
 
-        rate(1, 60000)
-        udp.sendto(b"d", guest)
-        expect(b"1", guest)
-        if select.select([udp], [], [], 0.25)[0]:
-            raise RuntimeError("Second guest packet bypassed the TX rate limit")
-        rate(0, 0)
-        expect(b"2", guest)
-        udp.sendto(b"e", guest)
-        probe.marker("ok live metadata update")
+            def rate(size, ms):
+                probe.patch("/network-interfaces/eth0", iface_id="eth0",
+                            tx_rate_limiter={"ops": {"size": size, "refill_time": ms}})
+
+            rate(1, 60000)
+            udp.sendto(b"d", guest)
+            expect(b"1", guest)
+            if select.select([udp], [], [], 0.25)[0]:
+                raise RuntimeError("Second guest packet bypassed the TX rate limit")
+            rate(0, 0)
+            expect(b"2", guest)
+            udp.sendto(b"e", guest)
+            probe.marker("ok live metadata update")
     except socket.timeout as error:
-        tail = probe.log + bytes(vm.serial(0.1))
+        tail = probe.log if probe else b""
         raise TimeoutError(f"No UDP response, guest console {tail[-1024:]!r}") from error
-    print(f"PASS {version} guest MMDS, host GET {'disabled' if v2 else 'enabled'}, "
-          "TAP UDP and runtime TX limit change", flush=True)
+    print(f"PASS {version} guest MMDS, host GET {'disabled' if version == 'V2' else 'enabled'}, "
+          "TAP UDP across fresh restore and runtime TX limit change", flush=True)
 
 
 def main():
@@ -97,8 +119,7 @@ def main():
                     parser.error(f"{tap} needs {HOST}/24")
                 udp.bind((HOST, 0))
                 udp.settimeout(30)
-                with server(Path(tmp) / f"{version}.sock") as vm:
-                    run(vm, tap, udp, initrd, version)
+                run(Path(tmp), tap, udp, initrd, version)
 
 
 if __name__ == "__main__":

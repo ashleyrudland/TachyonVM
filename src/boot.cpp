@@ -21,6 +21,15 @@
 #include <vector>
 
 namespace tachyon {
+#ifdef TACHYON_API
+unsigned arm_vcpu_count() {
+    const char* value = std::getenv("TACHYON_VCPUS");
+    if (!value) return 1;
+    if (value[0] < '1' || value[0] > '8' || value[1])
+        throw std::runtime_error("TACHYON_VCPUS must be between 1 and 8");
+    return unsigned(value[0] - '0');
+}
+#endif
 namespace {
 constexpr uint64_t alignment = 2ULL << 20;
 #ifndef TACHYON_API
@@ -94,12 +103,38 @@ Bytes describe(const char* args, uint32_t start, uint32_t end) {
     f.begin("cpus");
     f.cells("#address-cells", {2});
     f.cells("#size-cells", {0});
+#ifdef TACHYON_API
+    const unsigned cpus = arm_vcpu_count();
+    for (unsigned i = 0; i < cpus; ++i) {
+        char name[16];
+        std::snprintf(name, sizeof(name), "cpu@%x", i);
+        f.begin(name);
+        f.text("device_type", "cpu");
+        f.text("compatible", "arm,arm-v8");
+        f.text("enable-method", "psci");
+        f.cells("reg", {0, i});
+        f.cells("phandle", {4 + i});
+        f.end();
+    }
+    f.begin("cpu-map");
+    f.begin("cluster0");
+    for (unsigned i = 0; i < cpus; ++i) {
+        char name[16];
+        std::snprintf(name, sizeof(name), "core%u", i);
+        f.begin(name);
+        f.cells("cpu", {4 + i});
+        f.end();
+    }
+    f.end();
+    f.end();
+#else
     f.begin("cpu@0");
     f.text("device_type", "cpu");
     f.text("compatible", "arm,arm-v8");
     f.text("enable-method", "psci");
     f.cells("reg", {0, 0});
     f.end();
+#endif
     f.end();
 
     f.begin("memory@80200000");
@@ -134,7 +169,11 @@ Bytes describe(const char* args, uint32_t start, uint32_t end) {
     f.text("compatible", "arm,gic-v3");
     f.prop("interrupt-controller");
     f.cells("#interrupt-cells", {3});
+#ifdef TACHYON_API
+    f.cells("reg", {0, GicDist, 0, 0x10000, 0, GicRedist, 0, cpus * 0x20000});
+#else
     f.cells("reg", {0, GicDist, 0, 0x10000, 0, GicRedist, 0, 0x20000});
+#endif
     f.cells("phandle", {1});
     f.cells("#address-cells", {2});
     f.cells("#size-cells", {2});

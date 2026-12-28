@@ -6,6 +6,7 @@
 #include "uapi.hpp"
 #include <pthread.h>
 #ifdef TACHYON_API
+#include "smp.hpp"
 #include "keyboard.hpp"
 #endif
 
@@ -29,7 +30,11 @@ struct Registers {
     kvm_msr_entry entries[256];
 };
 // Same-host image. Kernel structures are copied only into a fresh KVM VM.
+#ifdef TACHYON_API
+struct CoreState {
+#else
 struct CpuState {
+#endif
     uint32_t format, xsave_bytes, tsc_khz, has_deadline;
     uint64_t tsc, deadline;
     kvm_clock_data clock;
@@ -50,7 +55,12 @@ struct CpuState {
     Keyboard keyboard;
 #endif
 };
-static_assert(sizeof(CpuState) <= 64 * 1024);
+#ifdef TACHYON_API
+using CpuState = SmpState<CoreState>;
+#else
+using CoreState = CpuState;
+#endif
+static_assert(sizeof(CoreState) <= 64 * 1024);
 
 class Machine {
 public:
@@ -65,7 +75,12 @@ public:
     void boot(uint64_t pc, uint64_t params);
     void save(CpuState&);
     void restore(const CpuState&);
+#ifdef TACHYON_API
+    Smp smp;
+    int run(unsigned index = 0);
+#else
     int run(); // UART byte, -1 on kick, -2 on shutdown or reset
+#endif
     void kick();
     void send(unsigned char);
 #ifdef TACHYON_API
@@ -98,7 +113,13 @@ private:
     Registers marks_{};
     SerialState uart_{};
     void release();
+#ifdef TACHYON_API
+    void save_core(CoreState&, int cpu, unsigned index);
+    void restore_core(const CoreState&, int cpu, unsigned index);
+    void prepare_cpuid(int cpu, unsigned index, unsigned count);
+#else
     void prepare_cpuid();
+#endif
     void pulse();
     int write_uart(unsigned offset, uint8_t value);
     uint8_t read_uart(unsigned offset);

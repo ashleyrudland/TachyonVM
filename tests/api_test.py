@@ -13,6 +13,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+API = ROOT / ("build/linux" if sys.platform == "linux" else "build") / "tachyonvm-api"
 
 
 class ApiTests(unittest.TestCase):
@@ -21,7 +22,7 @@ class ApiTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.path = self.root / "api.sock"
-        self.args = [sys.executable, "-B", "scripts/firecracker.py", "--api-sock", self.path, "--id", "demo"]
+        self.args = [API, "--api-sock", self.path, "--id", "demo"]
         self.proc = subprocess.Popen(self.args, cwd=ROOT, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.replaced = False
@@ -88,7 +89,9 @@ class ApiTests(unittest.TestCase):
     def test_identity_and_transactional_configuration(self):
         info = self.request("GET", "/")
         self.assertEqual((info["id"], info["state"]), ("demo", "Not started"))
-        self.assertEqual(info["vmm_version"], self.request("GET", "/version")["firecracker_version"])
+        self.assertEqual(info["app_name"], "TachyonVM")
+        self.assertTrue(info["vmm_version"].endswith("-tachyonvm"))
+        self.assertEqual(self.request("GET", "/version")["firecracker_version"], "1.19.0")
         self.request("PUT", "/actions", {"action_type": "InstanceStart"}, 400)
         self.request("PATCH", "/vm", {"state": "Paused"}, 400)
         self.request("PUT", "/machine-config", {"vcpu_count": 1, "mem_size_mib": 512})
@@ -96,7 +99,7 @@ class ApiTests(unittest.TestCase):
         config = self.request("GET", "/machine-config")
         self.assertIs(config["track_dirty_pages"], True)
         self.assertEqual((config["vcpu_count"], config["mem_size_mib"]), (1, 512))
-        for patch in ({"vcpu_count": 2}, {"vcpu_count": True}, {"mem_size_mib": 63},
+        for patch in ({"vcpu_count": 9}, {"vcpu_count": True}, {"mem_size_mib": 63},
                       {"mem_size_mib": 512.0}, {"smt": True}, {"huge_pages": "2M"},
                       {"track_dirty_pages": 1}, {"unknown": 1}):
             with self.subTest(patch=patch):
@@ -154,7 +157,7 @@ class ApiTests(unittest.TestCase):
                                                      mem_file_path=str(memory)), 400)
         self.assertFalse(state.exists() or memory.exists())
         # A rejected configuration must still leave the instance eligible to load.
-        self.request("PATCH", "/machine-config", {"track_dirty_pages": True, "vcpu_count": 2}, 400)
+        self.request("PATCH", "/machine-config", {"track_dirty_pages": True, "vcpu_count": 9}, 400)
         self.assertIs(self.request("GET", "/machine-config")["track_dirty_pages"], False)
         state.write_bytes(b"{}")
         memory.write_bytes(b"not a guest")
@@ -194,8 +197,8 @@ class ApiTests(unittest.TestCase):
         # Both upstream monitors reject FlushMetrics before InstanceStart.
         self.request("PUT", "/actions", flush, 400)
         self.assertEqual(metrics.read_bytes(), b"")
-        self.assertIn("Info firecracker.py GET /vm/config 200", log.read_text())
-        self.assertIn("Error firecracker.py PUT /actions 400", log.read_text())
+        self.assertIn("Info tachyonvm-api GET /vm/config 200", log.read_text())
+        self.assertIn("Error tachyonvm-api PUT /actions 400", log.read_text())
 
     def test_socket_ownership_and_non_clobber(self):
         self.request("GET", "/")

@@ -6,7 +6,11 @@
 namespace rv {
 constexpr unsigned MiB = 1024 * 1024, Memory = 512 * MiB;
 constexpr unsigned Page = 16384, Block = 128 * 1024, Blocks = Memory / Block;
+#ifdef TACHYON_API
+constexpr unsigned StateLimit = 32 * 1024;
+#else
 constexpr unsigned StateLimit = 16 * 1024;
+#endif
 enum Phase : uint32_t { Empty, Pending, Encoding, Copying, Shadowed, Complete };
 
 struct Shared {
@@ -16,7 +20,7 @@ struct Shared {
     uint32_t cpu_bytes, demand, restored;
     alignas(16) uint8_t cpu[StateLimit];
 };
-static_assert(sizeof(Shared) == 2ull * Memory + 3 * Page);
+static_assert(sizeof(Shared) == 2ull * Memory + 2 * Page + StateLimit);
 static_assert(__atomic_always_lock_free(sizeof(uint32_t), nullptr));
 
 inline uint32_t load(const uint32_t* p) {

@@ -4,6 +4,7 @@
 #include "uapi.hpp"
 
 #ifdef TACHYON_API
+#include "smp.hpp"
 #include "../src/power.hpp"
 #endif
 
@@ -21,7 +22,11 @@ struct SerialState {
 
 // KVM_GET_REG_LIST varies by host. Keep the register IDs along with their
 // values, and require exactly the same list on the destination vCPU.
+#ifdef TACHYON_API
+struct CoreState {
+#else
 struct CpuState {
+#endif
     uint32_t format, words;
     kvm_mp_state mp;
     kvm_vcpu_events events;
@@ -33,7 +38,12 @@ struct CpuState {
     PowerButton power;
 #endif
 };
-static_assert(sizeof(CpuState) <= 64 * 1024);
+#ifdef TACHYON_API
+using CpuState = SmpState<CoreState>;
+#else
+using CoreState = CpuState;
+#endif
+static_assert(sizeof(CoreState) <= 64 * 1024);
 
 class Machine {
 public:
@@ -44,7 +54,12 @@ public:
     void boot(uint64_t pc, uint64_t params);
     void save(CpuState&);
     void restore(const CpuState&);
+#ifdef TACHYON_API
+    Smp smp;
+    int run(unsigned index = 0);
+#else
     int run(); // UART byte, -1 on signal, -2 on shutdown or reset.
+#endif
     void send(unsigned char);
 #ifdef TACHYON_API
     PowerButton power;
@@ -60,6 +75,10 @@ private:
     bool io_pending_ = false;
     SerialState uart_{};
     void release();
+#ifdef TACHYON_API
+    void save_core(CoreState&, int cpu, unsigned index);
+    void restore_core(const CoreState&, int cpu, unsigned index);
+#endif
     void pulse();
     int write_uart(unsigned offset, uint8_t value);
     uint8_t read_uart(unsigned offset);

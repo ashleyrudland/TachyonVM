@@ -1,4 +1,4 @@
-// Linux arm64, one PSCI vCPU, GICv3 and a serial console. The register ranges
+// Linux arm64, PSCI vCPUs, GICv3 and a serial console. The register ranges
 // and migration order follow BloodVM's KVM backend (MIT, see LICENSES).
 #if defined(__linux__) && defined(__aarch64__)
 #include "arm.hpp"
@@ -72,7 +72,7 @@ void attribute(int gic, bool write, uint32_t group, uint64_t id, const void* val
     else KVM(gic, KVM_GET_DEVICE_ATTR, &a);
 }
 
-// The distributor has 96 SPIs. All per-CPU attributes use MPIDR affinity 0.
+// The distributor has 96 SPIs. Per-CPU attribute keys encode the MPIDR.
 // On a new GIC, enable, pending and active bits can be set without clearing.
 struct Range { unsigned offset, bytes; };
 constexpr Range dist[] = {
@@ -88,23 +88,30 @@ constexpr unsigned count(const auto& ranges) {
     for (auto r : ranges) total += r.bytes / 4;
     return total;
 }
-static_assert(count(dist) == std::size(CpuState{}.distributor));
-static_assert(count(redist) == std::size(CpuState{}.redistributor));
+static_assert(count(dist) == std::size(CoreState{}.distributor));
+static_assert(count(redist) == std::size(CoreState{}.redistributor));
 
+#ifdef TACHYON_API
+template<class State> void transfer_gic(int fd, bool write, State& state, unsigned cpu) {
+    const uint64_t affinity = uint64_t(cpu) << 32;
+#else
 template<class State> void transfer_gic(int fd, bool write, State& state) {
+    constexpr unsigned cpu = 0;
+    constexpr uint64_t affinity = 0;
+#endif
     auto ranges = [&](uint32_t group, const auto& layout, auto& values) {
         unsigned i = 0;
         for (auto r : layout)
             for (unsigned n = 0; n < r.bytes; n += 4)
-                attribute(fd, write, group, r.offset + n, &values[i++]);
+                attribute(fd, write, group, affinity | (r.offset + n), &values[i++]);
     };
-    ranges(KVM_DEV_ARM_VGIC_GRP_DIST_REGS, dist, state.distributor);
+    if (!cpu) ranges(KVM_DEV_ARM_VGIC_GRP_DIST_REGS, dist, state.distributor);
     ranges(KVM_DEV_ARM_VGIC_GRP_REDIST_REGS, redist, state.redistributor);
     // SRE, CTLR, IGRPEN0/1, PMR, BPR0/1 followed by active priority registers.
     constexpr unsigned icc[] = {0xc665, 0xc664, 0xc666, 0xc667, 0xc230, 0xc643, 0xc663};
     unsigned pos = 0;
     auto access = [&](unsigned id) {
-        attribute(fd, write, KVM_DEV_ARM_VGIC_GRP_CPU_SYSREGS, id, &state.icc[pos++]);
+        attribute(fd, write, KVM_DEV_ARM_VGIC_GRP_CPU_SYSREGS, affinity | id, &state.icc[pos++]);
     };
     for (auto id : icc) access(id);
     unsigned bits = ((state.icc[1] >> 8) & 7) + 1;
@@ -124,6 +131,9 @@ Machine::Machine(void* ram) {
         require(KVM(kvm_, KVM_CHECK_EXTENSION, KVM_CAP_IMMEDIATE_EXIT), "missing immediate_exit");
         vm_ = KVM(kvm_, KVM_CREATE_VM, 0);
         kvm_userspace_memory_region memory{0, 0, RamBase, RamSize, reinterpret_cast<uintptr_t>(ram)};
+#ifdef TACHYON_API
+        memory.memory_size = ApiDevices::memory_size();
+#endif
         KVM(vm_, KVM_SET_USER_MEMORY_REGION, &memory);
         kvm_create_device dev{KVM_DEV_TYPE_ARM_VGIC_V3, 0, 0};
         KVM(vm_, KVM_CREATE_DEVICE, &dev);
@@ -137,6 +147,12 @@ Machine::Machine(void* ram) {
         KVM(vm_, KVM_ARM_PREFERRED_TARGET, &init);
         init.features[0] |= 1u << KVM_ARM_VCPU_PSCI_0_2;
         KVM(cpu_, KVM_ARM_VCPU_INIT, &init);
+#ifdef TACHYON_API
+        smp.create(vm_, cpu_, run_, run_bytes_);
+        init.features[0] |= 1u << KVM_ARM_VCPU_POWER_OFF;
+        for (unsigned i = 1; i < smp.count; ++i)
+            KVM(smp.slots[i].fd, KVM_ARM_VCPU_INIT, &init);
+#endif
         // Configure after vCPU creation. KVM sizes the redistributor array here.
         attribute(gic_, true, KVM_DEV_ARM_VGIC_GRP_ADDR, KVM_VGIC_V3_ADDR_TYPE_DIST, &GicDist);
         attribute(gic_, true, KVM_DEV_ARM_VGIC_GRP_ADDR, KVM_VGIC_V3_ADDR_TYPE_REDIST, &GicRedist);
@@ -150,6 +166,9 @@ Machine::Machine(void* ram) {
 }
 
 void Machine::release() {
+#ifdef TACHYON_API
+    smp.release(run_bytes_);
+#endif
     if (run_ && run_ != MAP_FAILED) munmap(run_, run_bytes_);
     if (cpu_ >= 0) close(cpu_);
     if (gic_ >= 0) close(gic_);
@@ -165,6 +184,15 @@ void Machine::boot(uint64_t pc, uint64_t params) {
     reg(cpu_, true, X0, &params);
 }
 
+#ifdef TACHYON_API
+void Machine::save(CpuState& image) {
+    smp.finish_io();
+    image.count = smp.count;
+    image.memory_mib = uint32_t(ApiDevices::memory_size() >> 20);
+    for (unsigned i = 0; i < smp.count; ++i) save_core(image.cores[i], smp.slots[i].fd, i);
+}
+void Machine::save_core(CoreState& s, int cpu_, unsigned index) {
+#else
 void Machine::save(CpuState& s) {
     // A KVM MMIO exit is committed only on the next KVM_RUN. Complete a
     // pending serial write without allowing another guest instruction.
@@ -175,6 +203,7 @@ void Machine::save(CpuState& s) {
         require(status == -1 && errno == EINTR, "could not complete ARM MMIO");
         io_pending_ = false;
     }
+#endif
     std::memset(&s, 0, sizeof(s));
     s.format = Format;
     s.serial = uart_;
@@ -192,10 +221,18 @@ void Machine::save(CpuState& s) {
         reg(cpu_, false, id, &s.registers[s.words]);
         s.words += n;
     }
+#ifdef TACHYON_API
+    transfer_gic(gic_, false, s, index);
+#else
     transfer_gic(gic_, false, s);
+#endif
 }
 
+#ifdef TACHYON_API
+void Machine::restore_core(const CoreState& s, int cpu_, unsigned index) {
+#else
 void Machine::restore(const CpuState& s) {
+#endif
     require(s.format == Format && s.words <= std::size(s.registers), "incompatible ARM snapshot");
     require(s.serial.head < sizeof(uart_.fifo) && s.serial.count <= sizeof(uart_.fifo),
             "invalid ARM UART state");
@@ -212,14 +249,27 @@ void Machine::restore(const CpuState& s) {
     require(pos == s.words, "excess ARM register data");
     KVM(cpu_, KVM_SET_VCPU_EVENTS, &s.events);
     KVM(cpu_, KVM_SET_MP_STATE, &s.mp);
+#ifdef TACHYON_API
+    transfer_gic(gic_, true, s, index);
+    if (index) return;
+#else
     transfer_gic(gic_, true, s);
+#endif
     uart_ = s.serial;
 #ifdef TACHYON_API
     require(s.power.valid(), "invalid power button state");
     power = s.power;
     if (devices) devices->sync_power();
+}
+
+void Machine::restore(const CpuState& image) {
+    require(image.count == smp.count, "ARM snapshot vCPU count mismatch");
+    require((uint64_t(image.memory_mib) << 20) == ApiDevices::memory_size(), "ARM snapshot RAM size mismatch");
+    for (unsigned i = 0; i < smp.count; ++i)
+        restore_core(image.cores[i], smp.slots[i].fd, i);
+    const auto& s = image.cores[0];
 #endif
-    // Restore virtual and physical time last, freezing the offline interval.
+    // The counters share a VM-wide offset. Restore once, after all cores.
     for (unsigned i = 0; i < s.words;) {
         auto id = s.registers[i++];
         if (counter(id)) reg(cpu_, true, id, &s.registers[i]);
@@ -238,14 +288,28 @@ void Machine::pulse() {
 
 #include "kvm_uart.inc"
 
+#ifdef TACHYON_API
+int Machine::run(unsigned index) {
+    auto& slot = smp.slots[index];
+    const int cpu_ = slot.fd;
+    auto* run_ = slot.area;
+    auto& io_pending_ = slot.pending;
+#else
 int Machine::run() {
+#endif
     for (;;) {
+#ifdef TACHYON_API
+        if (index && !slot.running()) return -1;
+#endif
         int status = ioctl(cpu_, KVM_RUN, 0);
         io_pending_ = false;
         if (status == -1) {
             if (errno == EINTR || errno == EAGAIN) return -1;
             fail("KVM_RUN");
         }
+#ifdef TACHYON_API
+        BusLock lock(smp);
+#endif
         switch (run_->exit_reason) {
         case KVM_EXIT_MMIO: {
             io_pending_ = true;

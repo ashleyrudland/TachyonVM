@@ -18,6 +18,15 @@ int Machine::write_uart(unsigned offset, uint8_t value) {
             break;
         }
         if (u.ier & 2) { u.tx_pending = 1; pulse(); }
+#ifdef TACHYON_API
+        if (smp.count > 1) {
+            // Keep writes in the order in which the shared UART handled them.
+            ssize_t n;
+            do n = ::write(1, &value, 1); while (n < 0 && errno == EINTR);
+            if (n != 1) throw std::runtime_error("guest UART output failed");
+            return -1;
+        }
+#endif
         return value;
     case 1: {
         const uint8_t enabled = value & ~u.ier;

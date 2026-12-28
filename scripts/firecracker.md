@@ -1,6 +1,6 @@
 # Controlling TachyonVM with Firecracker clients
 
-The [HTTP server](firecracker.py) accepts 36 operations on 25 paths in the [Firecracker v1.19 API](https://github.com/firecracker-microvm/firecracker/blob/v1.19.0/src/firecracker/swagger/firecracker.yaml). Each server manages one local VM. The Python 3.9+ standard library handles HTTP and validation. The [native C++ worker](../src/api_devices.cpp) handles guest memory, interrupts and device I/O. Linux builds it with FTLC. The Apple build links the monitor with Hypervisor.framework and uses FTLC for the snapshot store.
+The [native C++ HTTP server](../src/api/main.cpp) accepts 36 operations on 25 paths in the [Firecracker v1.19 API](https://github.com/firecracker-microvm/firecracker/blob/v1.19.0/src/firecracker/swagger/firecracker.yaml). Each server manages one local VM. FTLC compiles the HTTP and JSON implementation on both platforms. Python is used by the test harness only. The [native C++ worker](../src/api_devices.cpp) handles guest memory, interrupts and device I/O. Linux builds it with FTLC. The Apple build links the monitor with Hypervisor.framework and uses FTLC for the snapshot store.
 
 ## Run an example
 
@@ -12,12 +12,14 @@ set -eu
 run_dir=$(mktemp -d /tmp/tachyon.XXXXXXXX)
 sock="$run_dir/vm.sock"
 assets=.assets
+api=build/tachyonvm-api
 if [ "$(uname -s)" = Linux ]; then
     assets=".assets/linux/$(uname -m)"
+    api=build/linux/tachyonvm-api
 fi
 
 start_server() {
-    python3 -B scripts/firecracker.py --id demo --api-sock "$sock" \
+    "$api" --id demo --api-sock "$sock" \
         </dev/null >"$run_dir/console" &
     server=$!
     until [ -S "$sock" ]; do
@@ -65,19 +67,19 @@ trap - EXIT
 echo "Snapshot files are in $run_dir"
 ```
 
-The final query should report `"state": "Paused"`. Set `resume_vm` to `true` on load to run immediately. The default holds the vCPU before its first guest instruction. A successful `InstanceStart` or load acknowledges the monitor operation. Use an application-level readiness check for the guest.
+The final query should report `"state": "Paused"`. Set `resume_vm` to `true` on load to run immediately. The default holds every vCPU until resume. A successful `InstanceStart` or load acknowledges the monitor operation. Use an application-level readiness check for the guest.
 
 ## Supported requests
 
 | Method | Path | Behaviour |
 | --- | --- | --- |
-| GET | `/`, `/version` | Instance ID, state and the API version with a TachyonVM suffix |
-| GET, PUT, PATCH | `/machine-config` | One vCPU and 64–512 MiB of base RAM, default 128 MiB. PUT replaces the configuration. PATCH changes supplied fields. |
+| GET | `/`, `/version` | `/` identifies the instance, monitor and state. `/version` reports the Firecracker protocol version. |
+| GET, PUT, PATCH | `/machine-config` | 1–8 vCPUs and 64–512 MiB of base RAM, default 128 MiB. PUT replaces the configuration. PATCH changes supplied fields. |
 | PUT | `/boot-source` | Kernel, optional initrd and optional kernel arguments. Leave room for root device and x86 MMIO parameters. |
 | GET | `/vm/config` | VM configuration, including the original boot source after restore. Logger and metrics sinks are process-local. |
 | PUT | `/actions` | `InstanceStart`, `FlushMetrics` or `SendCtrlAltDel`. The latter injects keyboard input on x86 and a GPIO power key on Arm. |
 | PATCH | `/vm` | `Paused` or `Resumed` |
-| PUT | `/snapshot/create` | Paused VM, `Full` snapshot, two distinct file paths |
+| PUT | `/snapshot/create` | Paused VM, two distinct file paths. Use `Full` or a prepared `Diff` on Linux. |
 | PUT | `/snapshot/load` | Fresh instance, `File` memory backend or legacy `mem_file_path`, optional `resume_vm` |
 | PUT | `/serial` | Redirect guest output via `serial_out_path` before boot. Input comes from standard input. |
 | PUT | `/logger`, `/metrics` | API request logs and explicit metrics flushes with TachyonVM request and error counts |
@@ -98,7 +100,7 @@ Clients can reuse an HTTP/1.1 connection. Send JSON with a Content-Length of at 
 
 ## Configuring devices
 
-Use PUT before `InstanceStart`. For example, create an empty disk in the private directory from the example above and add these calls before starting the VM. Use a separate run for snapshots.
+Use PUT before `InstanceStart`. For example, create an empty disk in the private directory from the example above and add these calls before starting the VM. The same VM can be paused and snapshotted with these devices attached.
 
 ```sh
 dd if=/dev/zero of="$run_dir/data" bs=1048576 count=8
@@ -116,22 +118,50 @@ The guest needs the corresponding virtio-mmio drivers. After boot, send `request
 - The base memory setting controls the RAM advertised to the guest. The worker still reserves a 512 MiB backing range. Memory hotplug adds up to 2 GiB with a default 2 MiB block and 128 MiB slot. The guest must bring the new memory online.
 - On Linux, use a TAP already accessible to the monitor. The server does not configure host networking. Guest MMDS supports up to 32 connections and 256 cached V2 tokens per eligible interface, with a 16 KiB request header limit. Keep metadata and host sockets private.
 
+## Snapshots and attached devices
+
+Pause the VM before saving. The worker stops every vCPU, completes pending I/O, flushes storage and records queue positions, interrupts, device configuration and hotplugged memory. Both files of a Full save are needed. The memory image holds CPU state and base RAM. The state file includes a versioned JSON board description, an exact copy of up to 64 KiB from the image prefix to detect mismatched pairs, and binary device state. The prefix check cannot authenticate a snapshot or detect arbitrary payload corruption.
+
+- Keep the external disk and pmem files consistent with the snapshot. Copy them while the VM is paused if you intend to resume the source. Loading validates capacities. A file with the right size can still have the wrong contents.
+- On load, `drive_overrides` accepts an array of objects with `drive_id` and `path_on_host`. For `pmem_overrides` use `id` and `path_on_host`. For `network_overrides` use `iface_id` and `host_dev_name`. Set `vsock_override` to an object containing `uds_path`.
+- Existing vsock streams, TAP descriptors, MMDS values and tokens are not transferred. Reconnect clients and supply metadata again. The guest's memory can contain credentials and other sensitive data. Keep snapshots private.
+- Use fresh output paths. Full saves stage both files and roll back a failed second rename, but a crash between renames can still split the pair. The worker always syncs its memory image. With `sync_snapshot_files` false, the controller skips extra metadata and directory syncs.
+
+### Linux snapshot extensions
+
+The Linux API also accepts [BloodVM's two extra requests](https://github.com/Deepam02/bloodvm/blob/da15244a9f85af3a433de4ce1bbb3e2601c53dc9/docs/architecture.md). These are outside the Firecracker operation count.
+
+1. Set `track_dirty_pages` to true before boot or on load. While the guest runs, send `PUT /snapshot/prepare` with `{"mem_file_path":"ram"}`. Use a fresh regular-file path. The initial copy runs alongside the guest. This file is incomplete until the next step.
+2. Pause, then send `PUT /snapshot/create` with `{"snapshot_type":"Diff","mem_file_path":"ram","snapshot_path":"state"}`. The worker requires the prepared inode. It compares 128 KiB blocks while stopped, rewrites changed blocks, saves the final CPU and device state and completes a standalone snapshot. The sparse, fixed-offset memory file reserves a 512 MiB logical RAM range. A prepared image can be completed once. Copy any disks before resuming.
+3. After a restore, send `PUT /snapshot/working-set` with `{"path":"pages"}` to a new path. Supply `"working_set_path":"pages"` in a future load to prefault those ranges. This optional profile records the host memory footprint, which may include decoded and huge pages the guest never touched. A nonempty valid profile waits for RAM reconstruction. Missing or malformed hints are ignored.
+
+## Isolation and trust
+
+Run under an unprivileged user with access to KVM on Linux. Give each VM a private directory and restrict access to its Unix socket. Anyone who can reach the API can control the guest and request host file operations. Use trusted clients, guest images and checkpoints. Avoid putting secrets in boot arguments, which are stored in snapshot metadata.
+
+Linux API workers drop capabilities, disable core dumps, set `no_new_privs` and install a [seccomp filter](https://docs.kernel.org/userspace-api/seccomp_filter.html) across worker threads before guest execution. The filter blocks launching programs, creating Internet sockets and signalling other processes. Workers still need system calls for KVM, local sockets, guest memory and file I/O.
+
+For additional Linux filesystem restrictions, start the server with `--sandbox-dir "$run_dir"`. Use a directory owned by the launching user with mode 0700. Put the API socket, configuration, guest images, disks, logs and checkpoints inside it. The server fails closed if [Landlock](https://docs.kernel.org/userspace-api/landlock.html) ABI 3 or newer is unavailable. The policy permits the worker executable and specific device files. It does not hide file metadata, confine all Unix socket connections or revoke inherited descriptors.
+
+There is no production jailer, namespace setup or tenant resource management. The macOS build uses Hypervisor.framework and has no Linux worker filters. Neither build has been independently audited for hostile multi-tenancy.
+
 ## Compatibility limits
 
-- The optional server and its separately built workers leave the native benchmark executables unchanged. The published timings use the native protocol. They do not measure Python startup, socket handling or HTTP-to-worker communication.
-- A VM with optional virtio devices rejects snapshot creation. Saving queue state, tracking device writes and restoring external connections remain open work. The serial console and power input are included in supported snapshots.
-- This board lacks multiple vCPUs, huge pages, custom CPU templates, PCI passthrough, enclaves and a jailer. Error text, metrics and some configuration details differ from Firecracker. BloodVM's extra snapshot preparation and working-set requests are unavailable.
-- Snapshot files use TachyonVM’s own format. The memory file contains CPU, device and compressed RAM data. The JSON state file records the board, file length and a checksum of the first 64 KiB to catch accidental mismatches. Use both files from the same save on a compatible host and build. A pair of renames cannot be atomic across a crash. Use new paths to retain an earlier checkpoint.
-- The server accepts dirty-tracking flags for client compatibility. Only self-contained Full saves are available. Diff, Uffd, SharedMemfd and device overrides are unsupported. The worker always syncs the native image. With `sync_snapshot_files: false`, the server skips the extra metadata and directory syncs.
-- The private state file includes client-supplied boot paths and kernel arguments. Restore reports them without reopening the original images. Do not put secrets in the command line. Anyone with access to the API socket can control a VM and request file operations with your permissions. Use only trusted clients, guests, images and snapshots. The checksum does not authenticate an image.
+- The 36 implemented Firecracker operations cover a subset of each API's settings. Huge pages, SMT, custom CPU templates, PCI passthrough, enclaves, shared memory and userfaultfd backends are unsupported. Error strings and metrics can differ.
+- Use version 2 checkpoint pairs from the same TachyonVM build and architecture. The older Python frontend's files, Firecracker snapshots and BloodVM snapshots are incompatible. Differential saves require the Linux preparation step above.
+- The [HTTP timings](../results/api-timing.md) cover the single-vCPU common workload on Apple silicon. The [Linux benchmark tables](../results/linux/summary.md) measure the separate native control protocol.
 
 ## Tests
 
 | Command | What it checks |
 | --- | --- |
-| `make api-test` | Python HTTP, configuration, rejection and snapshot tests without a hypervisor |
+| `make api-test` | Native HTTP, configuration, rejection and snapshot tests without a hypervisor |
 | `make api-unit-test` | FTLC C++ virtio rings, malformed descriptors, real files and local sockets without a hypervisor |
 | `make api-guest-test` | [Linux guest](../tests/api_guest.py) serial replies, paused save, both restore modes and another save after guest writes |
-| `make api-device-test` | Guest driver checks on KVM or Apple silicon. The test reports the devices supported by the kernel. |
+| `make api-smp-test` | Pinned guest computation, coordinated pause, two restores and topology rejection at 2 and 8 vCPUs |
+| `make api-device-test` | Guest driver checks and three generations of two-vCPU snapshots with devices and hotplugged memory |
+| `make api-prepare-unit-test` | Linux file identity, failed completion, exact RAM and CPU round trips without a hypervisor |
+| `make api-precopy-test` | Linux KVM pre-copy, 16 MiB of later writes, prepared Diff, working-set export and fresh restores |
+| `make api-security-test` | Linux seccomp denials, capability removal and Landlock with a real two-vCPU guest |
 | `make api-network-test TAP=tap0` | Linux only. Requires an isolated, accessible TAP already up with `192.0.2.1/24`. The test guest uses `192.0.2.2`. |
 | `make api-compare` | Linux KVM only. Run [identical requests](../tests/api_compare.py) against Firecracker, BloodVM and TachyonVM. See the [recorded comparison](../results/linux/api.md). |

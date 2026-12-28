@@ -56,6 +56,20 @@ void submit(Device& d, unsigned q, unsigned readable, unsigned writable = 0, uns
     assert(d.active());
 }
 
+void restore_into(Device& source, Device& clone) {
+    FILE* file = std::tmpfile();
+    assert(file);
+    int fd = fileno(file);
+    DeviceState save(fd, false);
+    source.snapshot(save);
+    save.finish();
+    assert(lseek(fd, 0, SEEK_END) < 128 * 1024); // sparse hotplug
+    DeviceState load(fd, true);
+    clone.snapshot(load);
+    load.finish();
+    std::fclose(file);
+}
+
 struct Released {
     unsigned count = 0;
     uint64_t addr = 0, len = 0;
@@ -104,8 +118,13 @@ void test_balloon() {
     assert(!b.set_interval(0) && b.set_interval(1) && ring(2).used == 1);
     submit(b, 2, 40);
     assert(ring(2).used == 1);
+    Balloon restored(ram, b.config());
+    restore_into(b, restored);
+    assert(restored.active() && restored.irq() && restored.statistics().actual_pages == 0x1234);
+    assert(restored.statistics().values[15] == 10000000003ull);
+    assert(restored.config().stats_polling_interval_s == 1 && ring(2).used == 1);
     usleep(1010000);
-    b.poll();
+    restored.poll();
     assert(ring(2).used == 2);
     assert(b.start_hinting(false));
     auto cmd = b.read(0x108);
@@ -175,6 +194,23 @@ void test_hotplug() {
     submit(h, 0, 23, 10);
     submit(h, 0, 24, 9);
     assert(h.read(0x128) == 4*MiB && !calls.count);
+    auto* fresh = static_cast<uint8_t*>(mmap(nullptr, region.size, PROT_READ | PROT_WRITE,
+                                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    assert(fresh != MAP_FAILED);
+    region.ram[126 * MiB] = 19;
+    region.ram[128 * MiB - 1] = 72;
+    region.ram[129 * MiB + 6] = 222;
+    region.ram[130 * MiB] = 99; // not plugged
+    Hotplug restored(ram, HotplugConfig{256}, {fresh, extra, region.size});
+    restore_into(h, restored);
+    assert(restored.active() && restored.status().plugged_size_mib == 4);
+    assert(restored.status().requested_size_mib == 130 && restored.read(0x120) == 256*MiB);
+    assert(!std::memcmp(fresh + 126 * MiB, region.ram + 126 * MiB, 4 * MiB));
+    auto saved_ring = ring(0);
+    assert(!fresh[130 * MiB] && ask(restored, 3, extra + 126 * MiB, 2) == 0);
+    assert(munmap(fresh, region.size) == 0);
+    // Continue the original device with its original driver's ring position.
+    ring(0) = saved_ring;
     assert(h.resize(0) && ask(h, 1, extra+126*MiB, 1) == 0);
     assert(calls.count == 1 && calls.addr == extra+126*MiB && calls.len == 2*MiB);
     start(h, 1);

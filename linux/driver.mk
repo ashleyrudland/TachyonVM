@@ -21,7 +21,18 @@ SNAPDIR ?= /dev/shm
 .PHONY: all api test clean guest compare bench reproduce kvm kvm-test kvm-compare kvm-assets kvm-check
 all: kvm
 kvm: build/linux/tachyonvm
-api: build/linux/tachyonvm-api-worker
+api: build/linux/tachyonvm-api build/linux/tachyonvm-api-worker
+
+build/linux/tachyonvm-api: src/api/main.cpp $(wildcard src/api/*.hpp) $(KVM_FTLC) | build/linux
+	$(KVM_FTLC) $(KVM_FLAGS) $< -o $@
+
+build/linux/test-api-security: tests/api_security.cpp linux/restrict.hpp $(KVM_FTLC) | build/linux
+	$(KVM_FTLC) $(KVM_FLAGS) $< -o $@
+
+.PHONY: api-security-test
+api-security-test: api guest build/linux/test-api-security
+	build/linux/test-api-security
+	python3 -B tests/api_sandbox.py
 
 build/linux:
 	mkdir -p $@
@@ -33,7 +44,7 @@ build/linux/tachyonvm: $(KVM_SOURCES) $(KVM_HEADERS) $(KVM_FTLC) linux/driver.mk
 	$(KVM_FTLC) $(KVM_FLAGS) $(KVM_SOURCES) -o $@
 
 API_DEVICES = src/api_devices.cpp src/virtio.cpp src/memory_devices.cpp src/network_devices.cpp src/vsock.cpp
-API_HEADERS = src/api_devices.hpp src/virtio.hpp src/memory_devices.hpp src/network_devices.hpp src/vsock.hpp src/power.hpp linux/keyboard.hpp
+API_HEADERS = src/api_devices.hpp src/virtio.hpp src/memory_devices.hpp src/network_devices.hpp src/vsock.hpp src/power.hpp linux/keyboard.hpp linux/restrict.hpp linux/smp.hpp linux/smp.inc linux/workingset.hpp
 build/linux/tachyonvm-api-worker: $(API_DEVICES) $(API_HEADERS) $(KVM_SOURCES) $(KVM_HEADERS) $(KVM_FTLC) linux/driver.mk | build/linux
 	$(KVM_FTLC) $(KVM_FLAGS) -DTACHYON_API $(KVM_SOURCES) $(API_DEVICES) -o $@
 
@@ -47,7 +58,17 @@ guest:
 	linux/assets.sh
 kvm-assets: guest
 	linux/baselines.sh
-.PHONY: api-compare api-network-test
+.PHONY: api-compare api-network-test api-precopy-test
+build/linux/test-prepare: linux/store.cpp linux/prepare_test.cpp $(API_HEADERS) $(KVM_HEADERS) $(KVM_FTLC) | build/linux
+	$(KVM_FTLC) $(KVM_FLAGS) -DTACHYON_API linux/store.cpp linux/prepare_test.cpp -o $@
+
+.PHONY: api-prepare-unit-test
+api-prepare-unit-test: build/linux/test-prepare
+	@d=$$(mktemp -d); test -n "$$d" || exit 1; trap 'rm -rf "$$d"' EXIT; build/linux/test-prepare "$$d/prepared"
+
+api-precopy-test: api guest api-prepare-unit-test
+	python3 -B tests/api_precopy_guest.py
+
 api-compare: api kvm-assets
 	python3 -B tests/api_compare.py
 

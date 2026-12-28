@@ -49,6 +49,7 @@ private:
     void discard(uint64_t addr, uint64_t bytes);
     void inflate(const Chain& chain);
     int collect(const Chain& chain);
+    void device_state(DeviceState&) override;
     void reset() override;
     uint32_t config_read(unsigned offset, unsigned len) const override;
     void config_write(unsigned offset, uint32_t value, unsigned len) override;
@@ -79,6 +80,7 @@ private:
     HotplugStatus status_;
     uint64_t usable_ = 0;
     std::vector<uint8_t> blocks_;
+    void device_state(DeviceState&) override;
     void discard(uint64_t addr, uint64_t bytes);
     bool accept_features(uint64_t accepted) const override;
     uint32_t config_read(unsigned offset, unsigned len) const override;

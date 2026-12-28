@@ -15,11 +15,12 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+API = ROOT / ("build/linux" if sys.platform == "linux" else "build") / "tachyonvm-api"
 ASSETS = ROOT / ".assets/linux" / platform.machine()
 COMMANDS = {
     "Firecracker": [ASSETS / "firecracker"],
     "BloodVM": [ASSETS / "bloodvm"],
-    "TachyonVM": [sys.executable, "-B", ROOT / "scripts/firecracker.py"],
+    "TachyonVM": [API],
 }
 
 

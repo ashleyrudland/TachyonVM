@@ -1,9 +1,11 @@
 #include "virtio.hpp"
 
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <stdexcept>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -56,6 +58,97 @@ bool scatter(const Chain& chain, bool write, uint32_t offset, void* data, uint32
 }
 } // namespace
 
+void DeviceState::require(bool valid) {
+    if (!valid) throw std::runtime_error("invalid or incompatible device snapshot");
+}
+
+DeviceState::DeviceState(int fd, bool loading) : fd_(fd), loading_(loading) {
+    struct stat st{};
+    require(!fstat(fd, &st) && S_ISREG(st.st_mode) && !lseek(fd, 0, SEEK_SET));
+    if (!loading) require(!ftruncate(fd, 0));
+    const int copy = dup(fd);
+    require(copy >= 0);
+    file_ = fdopen(copy, loading ? "rb" : "wb");
+    if (!file_) { close(copy); require(false); }
+    try {
+        match(0x31444f4954524956ull); // VIRTIOD1
+    } catch (...) {
+        std::fclose(file_);
+        throw;
+    }
+}
+
+DeviceState::~DeviceState() {
+    if (file_) std::fclose(file_);
+}
+
+void DeviceState::bytes(void* data, unsigned size) {
+    if (!size) return;
+    if (loading_) require(std::fread(data, 1, size, file_) == size);
+    else require(std::fwrite(data, 1, size, file_) == size);
+    // Detect accidental corruption, including the large hotplug payload.
+    // This is not authentication. Snapshot files must be trusted.
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (unsigned i = 0; i < size; i += 8) {
+        uint64_t word = 0;
+        std::memcpy(&word, p + i, size - i < 8 ? size - i : 8);
+        checksum_ = (checksum_ ^ word) * 0x100000001b3ull;
+    }
+}
+
+void DeviceState::value(bool& flag) {
+    uint8_t n = flag;
+    bytes(&n, 1);
+    require(n <= 1);
+    flag = n != 0;
+}
+
+void DeviceState::text(std::string& s, unsigned limit) {
+    require(loading_ || s.size() <= limit);
+    uint32_t n = s.size();
+    value(n);
+    require(n <= limit);
+    if (loading_) s.resize(n);
+    bytes(s.data(), n);
+}
+
+void DeviceState::match(uint64_t expected) {
+    uint64_t n = expected;
+    value(n);
+    require(n == expected);
+}
+
+void DeviceState::match(const std::string& expected) {
+    std::string saved = expected;
+    text(saved, 65536);
+    require(saved == expected);
+}
+
+void DeviceState::balance(uint64_t limit, uint64_t ms, uint64_t burst, uint64_t& updated,
+                          double& credit) {
+    match(limit);
+    match(ms);
+    match(burst);
+    const auto now = clock_ns();
+    double available = credit;
+    if (!loading_ && ms && limit && credit < double(limit)) {
+        available += double(now - updated) * double(limit) / (double(ms) * 1000000.0);
+        if (available > double(limit)) available = double(limit);
+    }
+    bytes(&available, sizeof(available));
+    require(std::isfinite(available) && available >= -double(UINT32_MAX) &&
+            available <= double(limit) + double(burst));
+    if (loading_) { updated = now; credit = available; }
+}
+
+void DeviceState::finish() {
+    match(checksum_);
+    if (loading_) require(std::fgetc(file_) == EOF && !std::ferror(file_));
+    FILE* fp = file_;
+    file_ = nullptr;
+    require(!std::fclose(fp) && !lseek(fd_, 0, SEEK_SET));
+}
+
 uint8_t* Memory::map(uint64_t addr, uint64_t len) const {
     if (addr >= base && len <= size && addr - base <= size - len)
         return ram + (addr - base);
@@ -74,6 +167,47 @@ bool Chain::write(uint32_t offset, const void* src, uint32_t len) const {
 Device::Device(Memory mem, uint32_t id, unsigned queues, uint64_t features, unsigned size)
     : memory_(mem), id_(id), count_(queues <= 8 ? queues : 0),
       max_size_(size <= 256 ? size : 0), features_(features | version_one) {}
+
+void Device::snapshot(DeviceState& state) {
+    if (!state.loading()) before_save();
+    state.match(id_);
+    state.match(count_);
+    state.match(max_size_);
+    state.match(features_);
+    state.value(negotiated_);
+    state.value(select_);
+    state.value(device_word_);
+    state.value(driver_word_);
+    state.value(status_);
+    state.value(interrupts_);
+    state.value(generation_);
+    state.require(status_ <= 255 && interrupts_ <= 3 && generation_ <= 255);
+    if (status_ & features_ok)
+        state.require((negotiated_ & version_one) && !(negotiated_ & ~features_) &&
+                      accept_features(negotiated_));
+    for (unsigned i = 0; i < count_; ++i) {
+        Queue& q = queues_[i];
+        state.value(q.table);
+        state.value(q.avail);
+        state.value(q.used);
+        state.value(q.size);
+        state.value(q.last);
+        state.value(q.ready);
+        state.value(q.pending);
+        if (q.ready) {
+            state.require(q.size && q.size <= max_size_ && !(q.size & (q.size - 1)) &&
+                          !(q.table & 15) && !(q.avail & 1) && !(q.used & 3) &&
+                          memory_.map(q.table, 16 * q.size) &&
+                          memory_.map(q.avail, 4 + 2 * q.size) &&
+                          memory_.map(q.used, 4 + 8 * q.size));
+        } else state.require(!q.pending && !q.last);
+    }
+    state.value(throttled_);
+    state.require(!throttled_ || rate_limited());
+    for (auto* b : {&bandwidth_, &operations_})
+        state.balance(b->limit, b->refill, b->initial, b->updated, b->credit);
+    device_state(state);
+}
 
 void Device::Bucket::set(uint64_t size, uint64_t ms, uint64_t burst, uint64_t now) {
     if (limit == size && refill == ms && initial == burst) return;
@@ -256,7 +390,9 @@ void Device::drain(unsigned index) {
     auto* avail = memory_.map(q.avail, 4 + 2 * q.size);
     auto* used = memory_.map(q.used, 4 + 8 * q.size);
     if (!table || !avail || !used) { fail(); return; }
-    const uint16_t limit = get16(avail + 2);
+    // Pair with the driver's publication of its descriptors and avail ring.
+    const auto* available = reinterpret_cast<const uint16_t*>(avail);
+    const uint16_t limit = __atomic_load_n(available + 1, __ATOMIC_ACQUIRE);
     if (uint16_t(limit - q.last) > q.size) { fail(); return; }
     const uint16_t before = q.last;
     Chain chain;
@@ -271,10 +407,12 @@ void Device::drain(unsigned index) {
         std::memcpy(used + 4 + 8 * slot, &completed, sizeof(completed));
         ++q.last;
     }
-    // The vCPU remains stopped for the whole batch, including poll() calls.
     if (before != q.last) {
-        std::memcpy(used + 2, &q.last, 2);
-        if (!(get16(avail) & 1)) interrupts_ |= 1;
+        // A different CPU may re-enable callbacks and check the used ring.
+        // Publish completion before sampling its interrupt-suppression flag.
+        __atomic_store_n(reinterpret_cast<uint16_t*>(used + 2), q.last, __ATOMIC_RELEASE);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (!(__atomic_load_n(available, __ATOMIC_RELAXED) & 1)) interrupts_ |= 1;
     }
 }
 
@@ -286,6 +424,18 @@ Block::Block(Memory mem, const char* path, bool read_only, bool writeback)
 }
 
 Block::~Block() { if (fd_ >= 0) close(fd_); }
+
+void Block::device_state(DeviceState& state) {
+    struct stat st{};
+    state.require(!fstat(fd_, &st) && st.st_size >= 0 && uint64_t(st.st_size) / 512 == sectors_);
+    state.match(sectors_);
+    state.bytes(serial_, sizeof(serial_));
+    if (!state.loading() && !read_only_) {
+        int result;
+        do result = fsync(fd_); while (result && errno == EINTR);
+        state.require(!result);
+    }
+}
 
 bool Block::replace(const char* path) {
     if (!path) return false;

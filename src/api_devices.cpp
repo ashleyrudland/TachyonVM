@@ -66,7 +66,7 @@ struct Mapping {
     int fd = -1;
     unsigned slot = 0;
     int vm = -1;
-    bool registered = false;
+    bool registered = false, read_only = false;
     ~Mapping() {
         if (registered) {
 #ifdef __linux__
@@ -83,6 +83,7 @@ struct Mapping {
     void attach(Machine& machine, unsigned index, uint64_t base, uint64_t size,
                 const char* file = nullptr, bool readonly = false) {
         if (file) {
+            read_only = readonly;
             fd = open(file, (readonly ? O_RDONLY : O_RDWR) | O_CLOEXEC | O_NOFOLLOW);
             struct stat st{};
             check(fd >= 0 && !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0,
@@ -115,6 +116,16 @@ class Pmem final : public Device {
     Mapping& mapping;
 public:
     Pmem(Memory ram, Mapping& m) : Device(ram, 27, 1), mapping(m) {}
+    void device_state(DeviceState& state) override {
+        auto& r = mapping.region;
+        state.match(r.base);
+        state.match(r.size);
+        state.match(mapping.read_only);
+        struct stat st{};
+        state.require(!fstat(mapping.fd, &st) && uint64_t(st.st_size) == r.size);
+        if (!state.loading() && !mapping.read_only)
+            state.require(!msync(r.ram, r.size, MS_SYNC) && !fsync(mapping.fd));
+    }
     uint32_t config_read(unsigned off, unsigned len) const override {
         const uint64_t fields[] = {mapping.region.base, mapping.region.size};
         uint32_t value = 0;
@@ -314,6 +325,30 @@ struct ApiDevices::Impl {
         set_irq(irq(i), level);
         s.level = level;
     }
+    void snapshot(bool loading) {
+        if (!n) return;
+        const char* handle = std::getenv("TACHYON_DEVICE_STATE_FD");
+        check(handle && *handle, "missing device snapshot descriptor");
+        uint64_t fd = number(handle);
+        check(fd > 2 && fd <= INT32_MAX, "invalid device snapshot descriptor");
+        DeviceState state(int(fd), loading);
+        state.match(ram.base);
+        state.match(ram.size);
+        state.match(n);
+        for (unsigned i = 0; i < n; ++i) {
+            auto& s = slots[i];
+            state.match(s.id);
+            state.match(irq(i));
+            s.device->snapshot(state);
+            // An active vsock may have completed an event buffer on save.
+            // Publish its IRQ before the worker captures the interrupt chip.
+            if (!loading) update(i);
+        }
+        state.finish();
+        if (loading) {
+            for (unsigned i = 0; i < n; ++i) update(i);
+        }
+    }
     std::string operation(const Fields& f) {
         const auto& op = f.at(0);
         if (op == "power") {
@@ -389,6 +424,8 @@ ApiDevices::ApiDevices(Machine& machine, void* memory) : impl(new Impl(machine, 
 void ApiDevices::sync_power() { impl->update_power(); }
 #endif
 ApiDevices::~ApiDevices() = default;
+void ApiDevices::save() { impl->snapshot(false); }
+void ApiDevices::restore() { impl->snapshot(true); }
 bool ApiDevices::needs_poll() const { return impl->needs_poll(); }
 void ApiDevices::poll() {
     for (unsigned i = 0; i < impl->n; ++i) {

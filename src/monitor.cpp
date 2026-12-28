@@ -1,8 +1,10 @@
-// Single-vCPU Linux test monitor. This process alone links Apple's framework.
+// Linux guest monitor. This process alone links Apple's Hypervisor framework.
 // The FTLC worker and this monitor map the same unlinked POSIX memory object.
 #include "boot.hpp"
 #ifdef TACHYON_API
 #include "api_devices.hpp"
+#include <filesystem>
+#include <mach-o/dyld.h>
 #include <poll.h>
 #endif
 #include "hvf.hpp"
@@ -45,12 +47,27 @@ char receive(int fd) {
     require(n >= 0, "read from pipe failed");
     return n ? c : 0;
 }
+#ifdef TACHYON_API
+// Resolve the installed worker, including any symlinks, independently of
+// the directory from which the client started the API.
+std::string store_executable() {
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    require(size && !_NSGetExecutablePath(path.data(), &size), "cannot find API worker");
+    return (std::filesystem::canonical(path.c_str()).parent_path() / "rv-store-api").string();
+}
+#endif
 class Store {
     pid_t pid{};
     int tx{}, rx{};
 public:
     Shared* shm;
     explicit Store(const char* file) {
+#ifdef TACHYON_API
+        auto path = store_executable();
+        char* exe = path.data();
+#endif
         char name[32];
         std::snprintf(name, sizeof(name), "/rv-%d-%08x", getpid(), arc4random());
         int fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
@@ -73,9 +90,7 @@ public:
         posix_spawnattr_t attr;
         posix_spawnattr_init(&attr);
         posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
-#ifdef TACHYON_API
-        char exe[] = "build/rv-store-api";
-#else
+#ifndef TACHYON_API
         char exe[] = "build/rv-store";
 #endif
         char arg[] = {char('0' + child_fd), 0};
@@ -87,7 +102,7 @@ public:
         close(in[0]);
         close(out[1]);
 #ifdef TACHYON_API
-        require(!rc, "cannot start build/rv-store-api");
+        require(!rc, "cannot start rv-store-api beside the API worker");
 #else
         require(!rc, "cannot start build/rv-store");
 #endif
@@ -284,15 +299,29 @@ class Monitor {
 #ifdef TACHYON_API
         ApiDevices devices(vm, store.shm->ram);
         vm.devices = &devices;
+        vm.serial_out = [](char ch) { send_byte(1, ch); };
         poll_devices = devices.needs_poll();
 #endif
         start(vm, image, args);
+#ifdef TACHYON_API
+        // DMA can access RAM without a stage-2 fault. Restore it before
+        // attaching device state and include every block on subsequent saves.
+        if (!image && (ApiDevices::count() || vm.cpus() > 1)) tracker.resume_tracking();
+        if (ApiDevices::count()) {
+            tracker.used.fill(true);
+            if (!image) devices.restore();
+        }
+        if (!paused) vm.resume_peers();
+#endif
         completed.release();
         for (;;) {
             if (paused) request.acquire();
             else if (!request.try_acquire()) {
 #ifdef TACHYON_API
-                if (poll_devices) devices.poll();
+                if (poll_devices) {
+                    std::lock_guard lock(vm.io);
+                    devices.poll();
+                }
 #endif
                 int ch = vm.run();
                 require(ch != -2, "guest shut down");
@@ -300,20 +329,27 @@ class Monitor {
                 continue;
             }
             char c = command.load();
+#ifdef TACHYON_API
+            if (c == 'P' || c == 'Q') vm.pause_peers();
+            if (c == 'U') vm.resume_peers();
+#endif
             if (c == 'Q') { completed.release(); request.acquire(); return; }
             if (c == 'P') paused = true;
             else if (c == 'U') paused = false;
 #ifdef TACHYON_API
             else if (c == 'D') {
+                std::lock_guard lock(vm.io);
                 device_response = devices.control(device_request);
                 poll_devices = devices.needs_poll();
             }
             else if (c == 'T') {
+                std::lock_guard lock(vm.io);
                 fifo_full = !vm.can_send();
                 if (!fifo_full) vm.send(serial_input);
             } else if (c == 'S') {
                 require(paused, "snapshot requires a paused VM");
                 tracker.resume_tracking();
+                if (ApiDevices::count()) devices.save();
                 tracker.capture(vm, false);
                 store.start('S');
             }

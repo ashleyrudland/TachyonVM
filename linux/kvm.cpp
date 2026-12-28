@@ -1,4 +1,4 @@
-// x86-64 Linux boot protocol and KVM single-vCPU backend. The MSR groups,
+// x86-64 Linux boot protocol and KVM backend. The MSR groups,
 // register ordering and UART behaviour follow BloodVM (MIT, see LICENSES).
 #if defined(__x86_64__)
 #include "kvm.hpp"
@@ -85,7 +85,7 @@ uint8_t checksum(const uint8_t* p, unsigned n) {
     return sum;
 }
 
-// Intel MP 1.4: one processor, ISA, an IOAPIC, external IRQs and local inputs.
+// Intel MP 1.4: processors, ISA, an IOAPIC, external IRQs and local inputs.
 // Linux probes this table in the last KiB of conventional memory.
 void mp_table(uint8_t* p) {
     std::memset(p, 0, 1024);
@@ -96,17 +96,30 @@ void mp_table(uint8_t* p) {
     std::memcpy(h, "PCMP", 4);
     h[6] = 4;
     std::memcpy(h + 8, "TACHYON MICROVM     ", 20);
-    put(h + 34, uint16_t(3 + 16 + 2));
+#ifdef TACHYON_API
+    const unsigned cpus = vcpu_count();
+#else
+    constexpr unsigned cpus = 1;
+#endif
+    const unsigned ioapic = cpus + 1;
+    put(h + 34, uint16_t(cpus + 2 + 16 + 2));
     put(h + 36, 0xfee00000u);
     auto* t = h + 44;
     t[2] = 0x14; t[3] = 3;
     put(t + 4, 0x600u); put(t + 8, 0x201u);
     t += 20;
+#ifdef TACHYON_API
+    for (unsigned i = 1; i < cpus; ++i, t += 20) {
+        std::memcpy(t, h + 44, 20);
+        t[1] = i;
+        t[3] = 1; // enabled secondary
+    }
+#endif
     t[0] = 1; std::memcpy(t + 2, "ISA   ", 6); t += 8;
-    t[0] = 2; t[1] = 2; t[2] = 0x14; t[3] = 1;
+    t[0] = 2; t[1] = ioapic; t[2] = 0x14; t[3] = 1;
     put(t + 4, 0xfec00000u); t += 8;
     for (unsigned i = 0; i < 16; ++i, t += 8) {
-        t[0] = 3; t[5] = i; t[6] = 2; t[7] = i;
+        t[0] = 3; t[5] = i; t[6] = ioapic; t[7] = i;
     }
     t[0] = 4; t[1] = 3; t += 8;
     t[0] = 4; t[1] = 1; t[6] = 0xff; t[7] = 1; t += 8;
@@ -252,6 +265,9 @@ Boot load_guest(void* memory, const char* kernel, const char* initrd, const char
 }
 
 void Machine::release() {
+#ifdef TACHYON_API
+    smp.release(run_bytes_);
+#endif
     if (run_ && run_ != MAP_FAILED) munmap(run_, run_bytes_);
     if (cpu_ >= 0) close(cpu_);
     if (vm_ >= 0) close(vm_);
@@ -301,12 +317,15 @@ void Machine::attach(void* ram, bool log_dirty) {
     require(run_bytes_ >= sizeof(kvm_run), "small KVM vCPU mapping");
     run_ = static_cast<kvm_run*>(mmap(nullptr, run_bytes_, PROT_READ | PROT_WRITE, MAP_SHARED, cpu_, 0));
     if (run_ == MAP_FAILED) fail("map KVM vCPU");
+#ifdef TACHYON_API
+    smp.create(vm_, cpu_, run_, run_bytes_);
+#endif
     xsave_bytes_ = sizeof(kvm_xsave);
 #ifdef KVM_CAP_XSAVE2
     int bytes = KVM(vm_, KVM_CHECK_EXTENSION, KVM_CAP_XSAVE2);
     if (bytes > 0) xsave_bytes_ = bytes;
 #endif
-    require(xsave_bytes_ <= sizeof(CpuState::xsave), "unsupported KVM XSAVE size");
+    require(xsave_bytes_ <= sizeof(CoreState::xsave), "unsupported KVM XSAVE size");
 #ifdef KVM_CAP_MEMORY_FAULT_INFO
     fault_info_ = KVM(vm_, KVM_CHECK_EXTENSION, KVM_CAP_MEMORY_FAULT_INFO) > 0;
 #endif
@@ -346,7 +365,11 @@ void Machine::set_memory(void* ram, bool log_dirty) {
         memory_ = nullptr;
     }
     region.flags = log_dirty ? KVM_MEM_LOG_DIRTY_PAGES : 0;
+#ifdef TACHYON_API
+    region.memory_size = ApiDevices::memory_size();
+#else
     region.memory_size = RamSize;
+#endif
     region.userspace_addr = reinterpret_cast<uintptr_t>(ram);
     KVM(vm_, KVM_SET_USER_MEMORY_REGION, &region);
     if (memory_ != ram) memory_ = ram;
@@ -370,7 +393,13 @@ void Machine::clear_pages(uint64_t* bits, unsigned start, unsigned pages) {
 #endif
 }
 
+#ifdef TACHYON_API
+void Machine::prepare_cpuid(int cpu_, unsigned index, unsigned count) {
+    unsigned width = 0;
+    while ((1u << width) < count) ++width;
+#else
 void Machine::prepare_cpuid() {
+#endif
     CpuId info{};
     info.nent = std::size(info.entries);
     KVM(kvm_, KVM_GET_SUPPORTED_CPUID, &info);
@@ -404,6 +433,28 @@ void Machine::prepare_cpuid() {
         case 0x80000008: cp.ecx &= ~0xf0ffu; break;
         case 0x8000001e: cp.eax = cp.ebx = cp.ecx = 0; break;
         }
+#ifdef TACHYON_API
+        // One package, one thread per core. Do not leak host APIC IDs or
+        // cache-sharing widths, including in the AMD topology leaves.
+        switch (cp.function) {
+        case 1:
+            cp.ebx = (cp.ebx & 0xffff) | (count << 16) | (index << 24);
+            if (count > 1) cp.edx |= 1u << 28;
+            break;
+        case 4: case 0x8000001d:
+            if (cp.eax & 31) cp.eax |= (count - 1) << 26;
+            break;
+        case 0xb: case 0x1f:
+            if (cp.index == 1) {
+                cp.eax = width;
+                cp.ebx = count;
+            }
+            cp.edx = index;
+            break;
+        case 0x80000008: cp.ecx |= (width << 12) | (count - 1); break;
+        case 0x8000001e: cp.eax = cp.ebx = index; break;
+        }
+#endif
     }
     KVM(cpu_, KVM_SET_CPUID2, &info);
     struct { uint32_t count, index[1024]; } listed{};
@@ -423,7 +474,13 @@ void Machine::prepare_cpuid() {
 }
 
 void Machine::boot(uint64_t pc, uint64_t params) {
+#ifdef TACHYON_API
+    for (unsigned i = 0; i < smp.count; ++i) {
+        int cpu_ = smp.slots[i].fd;
+        prepare_cpuid(cpu_, i, smp.count);
+#else
     prepare_cpuid();
+#endif
     Registers initial{};
     append(initial, Tsc);
     for (unsigned i = 0x174; i <= 0x176; ++i) append(initial, i);
@@ -445,6 +502,14 @@ void Machine::boot(uint64_t pc, uint64_t params) {
         std::memcpy(lapic.regs + i, &reg, sizeof(reg));
     }
     KVM(cpu_, KVM_SET_LAPIC, &lapic);
+#ifdef TACHYON_API
+        // Leave secondary cores in reset, waiting for Linux's INIT/SIPI.
+        if (i) {
+            kvm_mp_state state{KVM_MP_STATE_UNINITIALIZED};
+            KVM(cpu_, KVM_SET_MP_STATE, &state);
+        }
+    }
+#endif
     kvm_sregs sr{};
     KVM(cpu_, KVM_GET_SREGS, &sr);
     sr.cs = segment(1);
@@ -464,7 +529,18 @@ void Machine::boot(uint64_t pc, uint64_t params) {
     KVM(cpu_, KVM_SET_REGS, &r);
 }
 
+#ifdef TACHYON_API
+void Machine::save(CpuState& image) {
+    smp.finish_io();
+    image.count = smp.count;
+    image.memory_mib = uint32_t(ApiDevices::memory_size() >> 20);
+    for (unsigned i = 0; i < smp.count; ++i)
+        save_core(image.cores[i], smp.slots[i].fd, i);
+}
+void Machine::save_core(CoreState& s, int cpu_, unsigned index) {
+#else
 void Machine::save(CpuState& s) {
+    constexpr unsigned index = 0;
     // A UART exit is only architecturally complete after KVM_RUN re-entry.
     // immediate_exit performs that completion without executing another instruction.
     if (io_pending_) {
@@ -475,7 +551,8 @@ void Machine::save(CpuState& s) {
         require(result < 0 && error == EINTR, "could not finish pending KVM I/O");
         io_pending_ = false;
     }
-    std::memset(&s, 0, sizeof(s));
+#endif
+    std::memset(static_cast<void*>(&s), 0, sizeof(s));
     s.format = StateFormat;
     s.xsave_bytes = xsave_bytes_;
     s.has_deadline = deadline_;
@@ -490,7 +567,7 @@ void Machine::save(CpuState& s) {
     append(timer, Tsc);
     if (deadline_) append(timer, Deadline);
     get_msrs(cpu_, timer);
-    KVM(vm_, KVM_GET_CLOCK, &s.clock);
+    if (!index) KVM(vm_, KVM_GET_CLOCK, &s.clock);
     s.tsc = timer.entries[0].data;
     s.deadline = timer.entries[1].data;
     KVM(cpu_, KVM_GET_REGS, &s.regs);
@@ -506,6 +583,7 @@ void Machine::save(CpuState& s) {
     s.msrs = marks_;
     get_msrs(cpu_, s.msrs);
     KVM(cpu_, KVM_GET_VCPU_EVENTS, &s.events);
+    if (index) return;
     for (unsigned i = 0; i < KVM_NR_IRQCHIPS; ++i) {
         s.chips[i].chip_id = i;
         KVM(vm_, KVM_GET_IRQCHIP, &s.chips[i]);
@@ -517,7 +595,19 @@ void Machine::save(CpuState& s) {
 #endif
 }
 
+#ifdef TACHYON_API
+void Machine::restore(const CpuState& image) {
+    require(image.count == smp.count, "x86 snapshot vCPU count mismatch");
+    require((uint64_t(image.memory_mib) << 20) == ApiDevices::memory_size(), "x86 snapshot RAM size mismatch");
+    for (unsigned i = 0; i < smp.count; ++i)
+        restore_core(image.cores[i], smp.slots[i].fd, i);
+}
+
+void Machine::restore_core(const CoreState& s, int cpu_, unsigned index) {
+#else
 void Machine::restore(const CpuState& s) {
+    constexpr unsigned index = 0;
+#endif
     require(s.format == StateFormat && s.cpuid.nent && s.cpuid.nent <= std::size(s.cpuid.entries) &&
             s.msrs.nmsrs <= std::size(s.msrs.entries) && s.xsave_bytes == xsave_bytes_ &&
             s.serial.head < sizeof(s.serial.fifo) && s.serial.count <= sizeof(s.serial.fifo) &&
@@ -538,20 +628,22 @@ void Machine::restore(const CpuState& s) {
     marks_ = s.msrs;
     set_msrs(cpu_, marks_);
     KVM(cpu_, KVM_SET_VCPU_EVENTS, &s.events);
-    KVM(vm_, KVM_SET_PIT2, &s.pit);
-    for (const auto& chip : s.chips) KVM(vm_, KVM_SET_IRQCHIP, &chip);
-    uart_ = s.serial;
+    if (!index) {
+        KVM(vm_, KVM_SET_PIT2, &s.pit);
+        for (const auto& chip : s.chips) KVM(vm_, KVM_SET_IRQCHIP, &chip);
+        uart_ = s.serial;
 #ifdef TACHYON_API
-    require(s.keyboard.valid(), "invalid keyboard state");
-    keyboard = s.keyboard;
+        require(s.keyboard.valid(), "invalid keyboard state");
+        keyboard = s.keyboard;
 #endif
+    }
     deadline_ = s.has_deadline;
     // Avoid KVM's near-equal-TSC synchronization heuristic on this fresh vCPU.
-    set_one(cpu_, Tsc, s.tsc + (1ull << 62));
+    if (!index) set_one(cpu_, Tsc, s.tsc + (1ull << 62));
     set_one(cpu_, Tsc, s.tsc);
     kvm_clock_data clock{};
     clock.clock = s.clock.clock;
-    KVM(vm_, KVM_SET_CLOCK, &clock);
+    if (!index) KVM(vm_, KVM_SET_CLOCK, &clock);
     if (deadline_) set_one(cpu_, Deadline, s.deadline);
     // Guest watchdog hint. Guests without a registered pvclock reject it.
     (void)ioctl(cpu_, KVM_KVMCLOCK_CTRL, 0);
@@ -584,8 +676,19 @@ void Machine::pulse() {
 
 #include "kvm_uart.inc"
 
+#ifdef TACHYON_API
+int Machine::run(unsigned index) {
+    auto& slot = smp.slots[index];
+    const int cpu_ = slot.fd;
+    auto* run_ = slot.area;
+    auto& io_pending_ = slot.pending;
+#else
 int Machine::run() {
+#endif
     for (;;) {
+#ifdef TACHYON_API
+        if (index && !slot.running()) return -1;
+#endif
         int status = ioctl(cpu_, KVM_RUN, 0);
         // KVM completes previous PIO/MMIO before testing immediate_exit.
         io_pending_ = false;
@@ -617,6 +720,9 @@ int Machine::run() {
             }
             fail("KVM_RUN");
         }
+#ifdef TACHYON_API
+        BusLock lock(smp);
+#endif
         switch (run_->exit_reason) {
         case KVM_EXIT_IO: {
             io_pending_ = true;
@@ -653,11 +759,14 @@ int Machine::run() {
             auto& m = run_->mmio;
 #ifdef TACHYON_API
             if (devices && devices->access(m.phys_addr, m.data, m.len, m.is_write)) break;
+            const uint64_t limit = ApiDevices::memory_size();
+#else
+            constexpr uint64_t limit = RamSize;
 #endif
             // A failed emulated access to a guarded page can arrive as
             // MMIO. Never return an unmapped-device value for guest RAM.
-            if (m.phys_addr < RamSize) {
-                require(m.len && m.len <= sizeof(m.data) && m.len <= RamSize - m.phys_addr,
+            if (m.phys_addr < limit) {
+                require(m.len && m.len <= sizeof(m.data) && m.len <= limit - m.phys_addr,
                         "invalid KVM RAM access");
                 auto* ptr = static_cast<uint8_t*>(memory_) + m.phys_addr;
                 require(fault && fault(opaque, uintptr_t(ptr)) &&

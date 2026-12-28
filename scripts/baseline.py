@@ -66,7 +66,7 @@ def build():
         (src / ".build/bloodvm").replace(VMM)
 
 
-def request(path, method="PUT", **fields):
+def request(path, /, method="PUT", **fields):
     body = json.dumps(fields, separators=(",", ":")).encode()
     return (f"{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
             f"Content-Length: {len(body)}\r\n\r\n").encode() + body

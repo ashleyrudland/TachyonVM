@@ -3,6 +3,9 @@
 #include <cstdint>
 
 namespace tachyon {
+#if defined(TACHYON_API) && !defined(__x86_64__)
+unsigned arm_vcpu_count();
+#endif
 struct Boot {
 #if defined(__linux__) && defined(__aarch64__)
     uint64_t pc, params; // Linux KVM names the boot parameter address uniformly.

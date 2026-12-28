@@ -1,6 +1,6 @@
 # TachyonVM on Linux KVM
 
-The C++23 monitor boots a single-vCPU, 512 MiB Linux guest, exposes its serial console and saves full, standalone checkpoints. FTLC 0.4.28 compiles the complete Linux executable, including the KVM driver, codec and restore path. The build needs the host Linux userspace headers. The [x86-64 backend](kvm.cpp) loads an ELF kernel. The [ARM64 backend](arm.cpp) loads an uncompressed Image with a device tree and a virtual GICv3.
+The C++23 benchmark monitor boots a single-vCPU, 512 MiB Linux guest, exposes its serial console and saves full, standalone checkpoints. FTLC 0.4.28 compiles the complete Linux executable, including the KVM driver, codec and restore path. The build needs the host Linux userspace headers. The [C++ API build](../scripts/firecracker.md) adds 1–8 vCPUs, virtio devices, device checkpoints and Linux worker restrictions. The [x86-64 backend](kvm.cpp) loads an ELF kernel. The [ARM64 backend](arm.cpp) loads an uncompressed Image with a device tree and a virtual GICv3.
 
 [Three-way results](../results/linux/summary.md) · [Raw measurements](../results/linux/results.json) · [ARM64 verification](../results/linux/arm64-functional.log) · [Remote runner](remote.md)
 
@@ -45,7 +45,7 @@ The [x86-64 test log](../results/linux/x86_64-chain.log) includes both runs and 
 
 ### Run a supplied binary
 
-The Linux archive contains static executables under `bin/`. The [build checksums](../results/linux/builds.sha256) identify the renamed builds. The archived VM trials used the earlier binaries identified in the reports. Use the corresponding program on a matching Linux host. Use the Python harness for the native pipe protocol. For the [Firecracker lifecycle API](../scripts/firecracker.md), run `python3 -B scripts/firecracker.py --api-sock /path/to/vm.sock`. The Linux archive includes separate [API workers](../results/linux/api-builds.sha256) for both architectures.
+The Linux archive contains static executables under `bin/`. The [build checksums](../results/linux/builds.sha256) identify the renamed builds. The archived VM trials used the earlier binaries identified in the reports. Use the corresponding program on a matching Linux host. Use the Python harness for the native pipe protocol. For the [Firecracker lifecycle API](../scripts/firecracker.md), run `bin/tachyonvm-api-$(uname -m) --api-sock /path/to/vm.sock` with a private parent directory. The archive includes [servers](../results/linux/api-server-builds.sha256) and [workers](../results/linux/api-builds.sha256) for both architectures. Keep each pair in the same directory. Source builds produce `build/linux/tachyonvm-api` and its sibling worker.
 
 ```sh
 make kvm-check

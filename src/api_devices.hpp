@@ -27,6 +27,10 @@ public:
     std::string control(const std::string& request);
     bool needs_poll() const;
     void poll();
+    // Park every vCPU and finish any RAM decode before entering either hook.
+    // The API owns the private, inherited TACHYON_DEVICE_STATE_FD file.
+    void save();
+    void restore();
 #ifndef __x86_64__
     void sync_power();
 #endif

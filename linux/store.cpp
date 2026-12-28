@@ -284,6 +284,116 @@ Ram::Ram() {
 }
 Ram::~Ram() { munmap(data, RamSize); }
 
+#ifdef TACHYON_API
+namespace {
+constexpr off_t PreparedSize = sizeof(Header) + RamSize;
+void sync_prepared(int fd) {
+    while (fsync(fd)) if (errno != EINTR) fail("sync prepared snapshot");
+}
+void write_at(int fd, off_t where, const void* data, size_t bytes) {
+    auto* p = static_cast<const uint8_t*>(data);
+    while (bytes) {
+        auto n = pwrite(fd, p, bytes, where);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) fail("write prepared snapshot");
+        require(n > 0, "short prepared snapshot write");
+        where += n;
+        p += n;
+        bytes -= n;
+    }
+}
+void read_at(int fd, off_t where, void* data, size_t bytes) {
+    auto* p = static_cast<uint8_t*>(data);
+    while (bytes) {
+        auto n = pread(fd, p, bytes, where);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) fail("read prepared snapshot");
+        require(n > 0, "truncated prepared snapshot");
+        where += n;
+        p += n;
+        bytes -= n;
+    }
+}
+}
+
+PreparedImage::~PreparedImage() { if (fd >= 0) close(fd); }
+
+void PreparedImage::prepare(const char* path, const Ram& ram) {
+    File out(open(path, O_RDWR | O_EXCL | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
+    try {
+        // The header stays a hole. The kernel copies guest bytes while the
+        // vCPUs and DMA are live. Any torn blocks are repaired at completion.
+        if (ftruncate(out.fd, PreparedSize)) fail("size prepared snapshot");
+        const Occupancy occupied(ram.data);
+        for (unsigned i = 0; i < Blocks; ++i)
+            if (occupied.used[i])
+                write_at(out.fd, sizeof(Header) + i * Block, ram.data + i * Block, Block);
+        sync_prepared(out.fd);
+    } catch (...) {
+        unlink(path);
+        throw;
+    }
+    if (fd >= 0) close(fd);
+    fd = out.fd;
+    out.fd = -1;
+}
+
+void PreparedImage::validate(const char* path) const {
+    require(fd >= 0, "no prepared snapshot");
+    struct stat pinned{}, current{};
+    if (fstat(fd, &pinned) || lstat(path, &current)) fail("stat prepared snapshot");
+    require(S_ISREG(current.st_mode) && pinned.st_nlink == 1 && pinned.st_dev == current.st_dev &&
+            pinned.st_ino == current.st_ino && pinned.st_size == PreparedSize,
+            "prepared snapshot replaced or resized");
+    uint64_t magic;
+    read_at(fd, 0, &magic, sizeof(magic));
+    require(!magic, "prepared snapshot header changed");
+}
+
+unsigned PreparedImage::complete(const char* path, const CpuState& cpu, const Ram& ram) {
+    validate(path);
+    auto h = std::make_unique<Header>();
+    init(*h, cpu);
+    h->magic = 0;
+    h->bytes = RamSize;
+    auto buffer = std::make_unique<uint8_t[]>(Huge);
+    auto zero = std::make_unique<uint8_t[]>(Block);
+    unsigned changed = 0;
+    // Compare the actual file to stopped RAM. This includes DMA, writes
+    // back to zero, and pages that were absent during the initial scan.
+    for (unsigned base = 0; base < RamSize; base += Huge) {
+        read_at(fd, sizeof(Header) + base, buffer.get(), Huge);
+        for (unsigned off = base; off < base + Huge; off += Block) {
+            auto* p = ram.data + off;
+            if (std::memcmp(buffer.get() + (off - base), p, Block)) {
+                write_at(fd, sizeof(Header) + off, p, Block);
+                ++changed;
+            }
+            if (!std::memcmp(p, zero.get(), Block)) continue;
+            auto& e = h->entries[off / Block];
+            e.offset = off;
+            e.bytes = Block;
+            std::memset(e.tag, Raw, sizeof(e.tag));
+        }
+    }
+    write_at(fd, 0, h.get(), sizeof(*h));
+    sync_prepared(fd);
+    validate(path);
+    try {
+        write_at(fd, 0, &Magic, sizeof(Magic));
+        sync_prepared(fd);
+    } catch (...) {
+        const uint64_t invalid = 0;
+        write_at(fd, 0, &invalid, sizeof(invalid));
+        sync_prepared(fd);
+        throw;
+    }
+    close(fd);
+    fd = -1;
+    return changed;
+}
+#endif
+
 void seed_mirror(const Ram& source, Ram& mirror) {
     const Occupancy occupied(source.data);
     // Classify only the private copy. Dirty pages invalidate the whole
@@ -473,7 +583,11 @@ bool can_move() {
 // already be present before restoring an enabled paravirtual MSR.
 void protect_late(const Input& in, Loader& job) {
     const auto& h = *in.header->data;
+#ifdef TACHYON_API
+    const auto& msrs = h.cpu.cores[0].msrs;
+#else
     const auto& msrs = h.cpu.msrs;
+#endif
     require(msrs.nmsrs <= 256, "invalid x86 MSR count");
     bool early[Groups]{};
     for (unsigned i = 0; i < msrs.nmsrs; ++i) {
@@ -606,7 +720,12 @@ void populate(const Input& in, Loader& job) {
             order[head++] = g;
         }
     }
+#ifdef TACHYON_API
+    const auto cr3 = h.cpu.cores[0].sregs.cr3;
+    if (cr3 < RamSize) publish(&job.priority, cr3 / Huge);
+#else
     if (h.cpu.sregs.cr3 < RamSize) publish(&job.priority, h.cpu.sregs.cr3 / Huge);
+#endif
     auto materialize = [&](unsigned worker, unsigned g) {
         if (g >= Groups || !claim(job.phase + g, Pending, Encoding)) return;
         // Materialize sparsely occupied extents with base pages. Count decoded
