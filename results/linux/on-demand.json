@@ -1,0 +1,231 @@
+{
+  "live_preparation": "on-demand",
+  "environment": {
+    "backend": "KVM",
+    "credentials": {
+      "non_root": true,
+      "effective_capabilities": false
+    },
+    "filesystem": "tmpfs",
+    "vcpus": 1,
+    "mib": 512,
+    "boot_args": "console=ttyS0 quiet reboot=k panic=1",
+    "versions": {
+      "bloodvm": "BloodVM v0.1.0 (Firecracker API v1.19.0)",
+      "firecracker": "Firecracker v1.19.0"
+    },
+    "binaries_sha256": {
+      "tachyonvm": "78787afd9b8b650dd871796d02589016d79d0d0358df0926c60a2426fb4efa43",
+      "bloodvm": "4e977448ddef67aebe19e31d3d6eb7988fe2cd1c0500cc960fad219b50395b0c",
+      "firecracker": "2f356bb4eeb6b2a2d7985825f68d88025a15d61b3018143c641c692de9da7c7a"
+    },
+    "assets_sha256": {
+      "Image": "9cb9fd35172f639bbdf0ccde6274e0a13175efb8278117fc5d1b0db1f039afef",
+      "busy.cpio": "8a39fe071221d4984fdf7f0ebfd9856cda8ca71fa6f3e0d789017833da033eb7",
+      "restored.cpio": "49ab8d3fab3de6e3e34e778dc599686bc50ccb05cd46ce7442e2c710851e46cf"
+    },
+    "userfaultfd_access": false,
+    "publication_group": "pacing"
+  },
+  "runs": 9,
+  "checks": 2,
+  "rate": -1,
+  "samples": [
+    {
+      "first_gap_ms": 2.696,
+      "gap_ms": [
+        0.789,
+        0.847,
+        0.87,
+        0.882,
+        1.014,
+        0.754,
+        0.743,
+        1.059,
+        0.896
+      ],
+      "first_total_ms": 135.285473,
+      "total_ms": [
+        89.337271,
+        90.781792,
+        89.973093,
+        89.894104,
+        92.064709,
+        91.334196,
+        91.011938,
+        93.267596,
+        93.968445
+      ],
+      "quiet_gap_ms": 0.858,
+      "allocated_bytes": 178872320,
+      "changed_4k_pages": [
+        2176,
+        2171
+      ],
+      "restore_mode": "kvm-lazy",
+      "probe_source": "last_timed_save",
+      "probe_ms": 55.483,
+      "clock_probes": [
+        {
+          "target_ms": 25,
+          "held_ms": 25.161014,
+          "elapsed_ms": 25.425913,
+          "gaps_ms": [
+            25.52
+          ],
+          "matched_ms": 25.52
+        },
+        {
+          "target_ms": 55,
+          "held_ms": 55.140009,
+          "elapsed_ms": 55.36017,
+          "gaps_ms": [
+            55.483
+          ],
+          "matched_ms": 55.483
+        }
+      ],
+      "probe_attempts_ms": [
+        25.52,
+        55.483
+      ]
+    },
+    {
+      "first_gap_ms": 3.19,
+      "gap_ms": [
+        1.008,
+        0.811,
+        0.873,
+        0.766,
+        1.184,
+        0.901,
+        0.835,
+        0.925,
+        1.532
+      ],
+      "first_total_ms": 143.215823,
+      "total_ms": [
+        79.508179,
+        87.060654,
+        83.845254,
+        89.663867,
+        89.832799,
+        84.578598,
+        78.903402,
+        84.250523,
+        85.007906
+      ],
+      "quiet_gap_ms": 0.803,
+      "allocated_bytes": 178393088,
+      "changed_4k_pages": [
+        2254,
+        2140
+      ],
+      "restore_mode": "kvm-lazy",
+      "probe_source": "last_timed_save",
+      "probe_ms": 55.463,
+      "clock_probes": [
+        {
+          "target_ms": 25,
+          "held_ms": 25.177588,
+          "elapsed_ms": 25.472218,
+          "gaps_ms": [
+            25.504
+          ],
+          "matched_ms": 25.504
+        },
+        {
+          "target_ms": 55,
+          "held_ms": 55.140096,
+          "elapsed_ms": 55.358536,
+          "gaps_ms": [
+            55.463
+          ],
+          "matched_ms": 55.463
+        }
+      ],
+      "probe_attempts_ms": [
+        25.504,
+        55.463
+      ]
+    },
+    {
+      "first_gap_ms": 2.229,
+      "gap_ms": [
+        0.985,
+        0.999,
+        1.034,
+        0.984,
+        0.876,
+        1.063,
+        0.881,
+        0.76,
+        0.871
+      ],
+      "first_total_ms": 141.53941,
+      "total_ms": [
+        77.971053,
+        84.336715,
+        80.272186,
+        77.800375,
+        79.608103,
+        84.115962,
+        89.134161,
+        89.63248,
+        92.833494
+      ],
+      "quiet_gap_ms": 0.938,
+      "allocated_bytes": 178786304,
+      "changed_4k_pages": [
+        2146,
+        2160
+      ],
+      "restore_mode": "kvm-lazy",
+      "probe_source": "last_timed_save",
+      "probe_ms": 55.399,
+      "clock_probes": [
+        {
+          "target_ms": 25,
+          "held_ms": 25.149022,
+          "elapsed_ms": 25.348603,
+          "gaps_ms": [
+            25.456
+          ],
+          "matched_ms": 25.456
+        },
+        {
+          "target_ms": 55,
+          "held_ms": 55.135105,
+          "elapsed_ms": 55.287655,
+          "gaps_ms": [
+            55.399
+          ],
+          "matched_ms": 55.399
+        }
+      ],
+      "probe_attempts_ms": [
+        25.456,
+        55.399
+      ]
+    }
+  ],
+  "process_credentials": {
+    "TachyonVM": [
+      {
+        "credentials": {
+          "non_root": true,
+          "effective_capabilities": false
+        },
+        "instances": 6
+      }
+    ]
+  },
+  "note": "Zero indicates no reported gap of at least 0.5 ms.",
+  "upper_medians": {
+    "first_gap_ms": 2.696,
+    "gap_ms": 0.882,
+    "first_total_ms": 141.53941,
+    "total_ms": 89.134161
+  },
+  "publication_group": "pacing"
+}

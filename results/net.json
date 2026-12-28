@@ -1,0 +1,42 @@
+{
+  "publication_group": "hvf-net-1",
+  "backend": "Apple HVF",
+  "vcpus": 1,
+  "mib": 512,
+  "path": "Linux virtio-net to macOS ICMP datagram socket over 127.0.0.1",
+  "median_us": 26.17,
+  "p95_us": 37.67,
+  "replies": 98772,
+  "boots": [
+    {
+      "median_us": 26.46,
+      "p95_us": 34.29,
+      "kernel_replies": 19809
+    },
+    {
+      "median_us": 26.17,
+      "p95_us": 37.67,
+      "kernel_replies": 20337
+    },
+    {
+      "median_us": 26.62,
+      "p95_us": 51.33,
+      "kernel_replies": 17788
+    },
+    {
+      "median_us": 25.0,
+      "p95_us": 37.0,
+      "kernel_replies": 20622
+    },
+    {
+      "median_us": 25.71,
+      "p95_us": 40.75,
+      "kernel_replies": 20216
+    }
+  ],
+  "sha256": {
+    "build/rv-net": "295b71cc0fb84fdb90b90c85bccff0e56b2a9ce732a5bfddfd9ca3c14abd8fd4",
+    ".assets/net.cpio": "e63afa9f8c155543faac30e728d303d9a7c2e3e73a7157753e31a21dfd4edfcf",
+    ".assets/io.c": "b576b9bf630e64010650bf7976ad209ea45fcebd03ffccbb412674f57f30fcc7"
+  }
+}

@@ -1,0 +1,64 @@
+# FTLC uses the system Linux UAPI definitions for the host architecture.
+KVM_ARCH := $(shell uname -m)
+ifeq ($(KVM_ARCH),aarch64)
+KVM_BACKEND = linux/arm.cpp src/boot.cpp
+KVM_CPU = a64
+else ifeq ($(KVM_ARCH),x86_64)
+KVM_BACKEND = linux/kvm.cpp
+KVM_CPU = x64
+else
+$(error Linux KVM currently supports x86_64 and aarch64)
+endif
+KVM_FTLC ?= .tools/linux/ftlc-$(KVM_CPU)
+KVM_FLAGS = -std=c++23 --cache=off -O3 -Ilinux -I/usr/include/$(KVM_ARCH)-linux-gnu -I/usr/include
+KVM_HEADERS = linux/packed.hpp linux/uapi.hpp linux/kvm.hpp linux/kvm_uart.inc linux/arm.hpp src/boot.hpp linux/store.hpp src/codec.hpp src/shared.hpp
+KVM_SOURCES = $(KVM_BACKEND) linux/store.cpp linux/main.cpp
+RUNS ?= 9
+ROUNDS ?= 3
+CHECKS ?= 1
+SNAPDIR ?= /dev/shm
+
+.PHONY: all api test clean guest compare bench reproduce kvm kvm-test kvm-compare kvm-assets kvm-check
+all: kvm
+kvm: build/linux/tachyonvm
+api: build/linux/tachyonvm-api-worker
+
+build/linux:
+	mkdir -p $@
+
+.tools/linux/ftlc-$(KVM_CPU): linux/ftlc.sh
+	linux/ftlc.sh
+
+build/linux/tachyonvm: $(KVM_SOURCES) $(KVM_HEADERS) $(KVM_FTLC) linux/driver.mk | build/linux
+	$(KVM_FTLC) $(KVM_FLAGS) $(KVM_SOURCES) -o $@
+
+build/linux/tachyonvm-api-worker: $(KVM_SOURCES) $(KVM_HEADERS) $(KVM_FTLC) linux/driver.mk | build/linux
+	$(KVM_FTLC) $(KVM_FLAGS) -DTACHYON_API $(KVM_SOURCES) -o $@
+
+build/linux/test-codec: tests/codec.cpp src/codec.hpp src/shared.hpp $(KVM_FTLC) | build/linux
+	$(KVM_FTLC) $(KVM_FLAGS) -Isrc tests/codec.cpp -o $@
+
+build/linux/test-store: linux/store.cpp linux/store_test.cpp $(KVM_HEADERS) $(KVM_FTLC) | build/linux
+	$(KVM_FTLC) $(KVM_FLAGS) linux/store.cpp linux/store_test.cpp -o $@
+
+guest:
+	linux/assets.sh
+kvm-assets: guest
+	linux/baselines.sh
+kvm-check:
+	python3 linux/check.py
+
+kvm-test: kvm build/linux/test-codec build/linux/test-store
+	build/linux/test-codec
+	@d=$$(mktemp -d); test -n "$$d" || exit 1; trap 'rm -rf "$$d"' EXIT; build/linux/test-store "$$d/image"
+	python3 -B -m unittest discover -s linux -p '*_test.py'
+test: kvm-test
+
+kvm-compare: kvm-check kvm-test kvm-assets
+	python3 linux/bench.py --runs $(RUNS) --rounds $(ROUNDS) --checks $(CHECKS) --dir "$(SNAPDIR)" --output build/linux/results.json
+	python3 linux/report.py --score build/linux/results.json --output build/linux/summary.md
+	cat build/linux/summary.md
+
+compare bench reproduce: kvm-compare
+clean:
+	rm -rf build/linux

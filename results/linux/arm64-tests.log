@@ -1,0 +1,31 @@
+ftlc 0.4.28 (a64-linux, experimental)
+experimental: FTLC on arm64 Linux is not yet tested like x86-64 Linux; see https://rysana.com/ftlc
+mkdir -p build/linux
+/src/.tools/linux/ftlc-a64 -std=c++23 --cache=off -O3 -Ilinux -I/usr/include/aarch64-linux-gnu -I/usr/include linux/arm.cpp src/boot.cpp linux/store.cpp linux/main.cpp -o build/linux/tachyonvm
+/src/.tools/linux/ftlc-a64 -std=c++23 --cache=off -O3 -Ilinux -I/usr/include/aarch64-linux-gnu -I/usr/include -Isrc tests/codec.cpp -o build/linux/test-codec
+/src/.tools/linux/ftlc-a64 -std=c++23 --cache=off -O3 -Ilinux -I/usr/include/aarch64-linux-gnu -I/usr/include linux/store.cpp linux/store_test.cpp -o build/linux/test-store
+build/linux/test-codec
+Codec passed 2,562 block round trips and malformed-entry checks
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Packed words, raw fallback, malformed entries, overwrite, magic and truncation passed
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Bundle round trips, replacement, member validation and corruption checks passed
+Compared all 512 MiB and CPU bytes (eager)
+Immediate finish, sequential growth, repeated join and re-snapshot passed
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Mirror seed, packed-to-raw, absent-to-present and raw-to-zero checks passed
+python3 -B -m unittest discover -s linux -p '*_test.py'
+...............................................
+----------------------------------------------------------------------
+Ran 47 tests in 1.366s
+
+OK
+d8534ae2de2268974251911fbe2fc3e9639e766252742ba48bf697fe742f0c4a  /tmp/tachyonvm

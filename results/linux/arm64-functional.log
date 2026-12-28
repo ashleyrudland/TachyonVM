@@ -1,0 +1,12 @@
+ftlc 0.4.28 (a64-linux, experimental)
+experimental: FTLC on arm64 Linux is not yet tested like x86-64 Linux; see https://rysana.com/ftlc
+d8534ae2de2268974251911fbe2fc3e9639e766252742ba48bf697fe742f0c4a  /tmp/tachyonvm
+10fb17188c2e9eaabe5eac159f24edd8314a263b3e2633b40eb7a4cfb76784d9  .assets/linux/aarch64/Image
+3057cabd419f65beed5096cd076145f2bfbf1d7224b0c4ce7f6522c876462cf5  .assets/linux/aarch64/busy.cpio
+ccdc0af8f78f071df539c7c8fb9bad440a97f6fc9e9542af97bed179b2c8ca3d  .assets/linux/aarch64/restored.cpio
+.assets/linux/cache/mkcpio.py: OK
+ARM KVM available
+ARM KVM full snapshot, byte verification and fresh pswf restore passed
+ARM KVM live byte verification passed, 567 pages changed concurrently
+ARM KVM live restore and clock probe passed
+ARM KVM PASS

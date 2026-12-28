@@ -1,0 +1,16 @@
+.tools/linux/ftlc-x64 -std=c++23 --cache=off -O3 -Ilinux -I/usr/include/x86_64-linux-gnu -I/usr/include linux/kvm.cpp linux/store.cpp linux/main.cpp -o build/linux/tachyonvm
+.tools/linux/ftlc-x64 -std=c++23 --cache=off -O3 -Ilinux -I/usr/include/x86_64-linux-gnu -I/usr/include linux/store.cpp linux/store_test.cpp -o build/linux/test-store
+build/linux/test-codec
+Codec passed 2,562 block round trips and malformed-entry checks
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (demand)
+Compared all 512 MiB and CPU bytes (demand)
+Image overwrite, bad magic and truncation checks passed
+python3 -B linux/bench_test.py
+.....
+----------------------------------------------------------------------
+Ran 5 tests in 0.056s
+
+OK
+4f3552d312b1df4e6c13f570875486b5e93299f68128a6c81af05cb144e3dfcf  build/linux/tachyonvm
+Restored default userfaultfd permissions.

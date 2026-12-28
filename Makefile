@@ -1,0 +1,95 @@
+ifeq ($(shell uname -s),Linux)
+include linux/driver.mk
+else
+FTLC ?= .tools/ftlc
+FTLC_PATH = $(if $(findstring /,$(FTLC)),$(FTLC),$(shell command -v $(FTLC)))
+CXX = clang++
+FTLFLAGS ?= -std=c++23 -O3 --cache=off
+CXXFLAGS ?= -std=c++20 -O3 -Wall -Wextra
+DRIVER = src/monitor.cpp src/hvf.cpp src/boot.cpp
+
+.PHONY: all api guest bench test clean
+all: build/tachyonvm build/rv-store
+api: build/tachyonvm-api-worker build/rv-store-api
+
+.tools/ftlc:
+	scripts/ftlc.sh
+
+build:
+	mkdir -p $@
+
+build/rv-store: src/worker.cpp src/shared.hpp src/codec.hpp $(FTLC_PATH) | build
+	$(FTLC) $(FTLFLAGS) $< -o $@
+
+build/rv-store-api: src/worker.cpp src/shared.hpp src/codec.hpp $(FTLC_PATH) | build
+	$(FTLC) $(FTLFLAGS) -DTACHYON_API $< -o $@
+
+build/tachyonvm: $(DRIVER) src/hvf.hpp src/boot.hpp src/shared.hpp scripts/hypervisor.entitlements | build
+	$(CXX) $(CXXFLAGS) $(DRIVER) -framework Hypervisor -o $@
+	codesign -s - -f --entitlements scripts/hypervisor.entitlements $@
+
+build/tachyonvm-api-worker: $(DRIVER) src/hvf.hpp src/boot.hpp src/shared.hpp scripts/hypervisor.entitlements | build
+	$(CXX) $(CXXFLAGS) -DTACHYON_API $(DRIVER) -framework Hypervisor -o $@
+	codesign -s - -f --entitlements scripts/hypervisor.entitlements $@
+
+guest:
+	scripts/guest.sh
+
+clean:
+	rm -rf build
+
+RUNS ?= 9
+CHECKS ?= 3
+
+build/test-codec: tests/codec.cpp src/shared.hpp src/codec.hpp $(FTLC_PATH) | build
+	$(FTLC) $(FTLFLAGS) -Isrc $< -o $@
+
+test: all guest build/test-codec
+	build/test-codec
+	python3 scripts/bench.py --runs 1 --checks 1 --output build/test.json
+
+bench: all guest
+	python3 scripts/bench.py --runs $(RUNS) --checks $(CHECKS) --output build/bench.json
+
+.PHONY: compare
+compare: all guest
+	python3 scripts/bench.py --compare --runs $(RUNS) --checks $(CHECKS) --output build/compare.json
+
+.PHONY: reproduce
+reproduce: all guest build/test-codec
+	build/test-codec
+	mkdir -p build/results
+	python3 scripts/bench.py --runs 11 --checks 3 --compare --output build/results/round-1.json
+	python3 scripts/bench.py --runs 11 --checks 3 --compare --baseline-first --output build/results/round-2.json
+	python3 scripts/bench.py --runs 11 --checks 3 --compare --output build/results/round-3.json
+	python3 scripts/report.py build/results/round-*.json > build/results/summary.md
+	cat build/results/summary.md
+
+include startup/driver.mk
+include io/driver.mk
+include net/driver.mk
+
+.PHONY: disk ping web
+disk: build/rv-io guest
+	io/guest.sh
+	python3 scripts/baseline.py --build-only
+	python3 io/bench.py --rounds 5 --output build/io.json
+
+ping: build/rv-net guest
+	net/guest.sh
+	python3 net/bench.py --rounds 5 --output build/net.json
+
+.assets/ubuntu.cpio: web/init web/client.py web/guest.sh web/root.sh | guest
+	web/guest.sh
+
+web: all .assets/ubuntu.cpio
+	python3 web/bench.py --runs 25 --output build/web.json
+
+endif
+
+.PHONY: api-test api-guest-test
+api-test:
+	python3 -B -m unittest discover -s tests -p 'api*_test.py'
+
+api-guest-test: api guest
+	python3 -B tests/api_guest.py

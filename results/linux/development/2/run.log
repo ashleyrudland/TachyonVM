@@ -1,0 +1,66 @@
+Round 1, saving TachyonVM
+Round 1, saving BloodVM
+bloodvm: guest started after 16895 us
+Round 1, saving Firecracker
+Round 1, live rate 0, TachyonVM
+Round 1, live rate 0, BloodVM prepared
+bloodvm: guest started after 16125 us
+Round 1, live rate 0, BloodVM
+bloodvm: guest started after 15730 us
+Round 1, live rate 0, Firecracker
+Round 1, live rate 5, BloodVM prepared
+bloodvm: guest started after 15178 us
+Round 1, live rate 5, BloodVM
+bloodvm: guest started after 15654 us
+Round 1, live rate 5, Firecracker
+Round 1, live rate 5, TachyonVM
+Round 1, live rate -1, BloodVM
+bloodvm: guest started after 15974 us
+Round 1, live rate -1, Firecracker
+Round 1, live rate -1, TachyonVM
+Round 1, live rate -1, BloodVM prepared
+bloodvm: guest started after 15301 us
+Round 2, saving BloodVM
+bloodvm: guest started after 15510 us
+Round 2, saving Firecracker
+Round 2, saving TachyonVM
+Round 2, live rate 0, BloodVM prepared
+bloodvm: guest started after 17408 us
+Round 2, live rate 0, BloodVM
+bloodvm: guest started after 16437 us
+Round 2, live rate 0, Firecracker
+Round 2, live rate 0, TachyonVM
+Round 2, live rate 5, BloodVM
+bloodvm: guest started after 14937 us
+Round 2, live rate 5, Firecracker
+Round 2, live rate 5, TachyonVM
+Round 2, live rate 5, BloodVM prepared
+bloodvm: guest started after 15354 us
+Round 2, live rate -1, Firecracker
+Round 2, live rate -1, TachyonVM
+Round 2, live rate -1, BloodVM prepared
+bloodvm: guest started after 14962 us
+Round 2, live rate -1, BloodVM
+bloodvm: guest started after 15839 us
+Round 3, saving Firecracker
+Round 3, saving TachyonVM
+Round 3, saving BloodVM
+bloodvm: guest started after 15209 us
+Round 3, live rate 0, BloodVM
+bloodvm: guest started after 15347 us
+Round 3, live rate 0, Firecracker
+Round 3, live rate 0, TachyonVM
+Round 3, live rate 0, BloodVM prepared
+bloodvm: guest started after 15743 us
+Round 3, live rate 5, Firecracker
+Round 3, live rate 5, TachyonVM
+Round 3, live rate 5, BloodVM prepared
+bloodvm: guest started after 14913 us
+Round 3, live rate 5, BloodVM
+bloodvm: guest started after 17569 us
+Round 3, live rate -1, TachyonVM
+Round 3, live rate -1, BloodVM prepared
+bloodvm: guest started after 15966 us
+Round 3, live rate -1, BloodVM
+bloodvm: guest started after 14866 us
+Round 3, live rate -1, Firecracker

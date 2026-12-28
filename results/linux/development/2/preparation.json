@@ -1,0 +1,149 @@
+{
+  "boot_args": "console=ttyS0 quiet reboot=k panic=1 MIB=200 WINDOW=64 RATE=-1",
+  "vcpus": 1,
+  "mib": 512,
+  "method": "Fresh processes and guests, host caches not flushed. No snapshot requested.",
+  "gap_note": "Null if no gap of at least 500 us reported. Gap medians use reporting windows only.",
+  "binaries_sha256": {
+    "prior": "d5f2db00f86670603830bf1334e706f844fd0e7852201b03efbbc376cf09e83b",
+    "candidate": "b92387ac54c6f93f0f326c59ab46be1e10a2501c7d3d7ddd218c3e0b37ca02b4"
+  },
+  "assets_sha256": {
+    "Image": "9cb9fd35172f639bbdf0ccde6274e0a13175efb8278117fc5d1b0db1f039afef",
+    "busy.cpio": "8a39fe071221d4984fdf7f0ebfd9856cda8ca71fa6f3e0d789017833da033eb7"
+  },
+  "process_credentials": {
+    "TachyonVM": [
+      {
+        "credentials": {
+          "non_root": true,
+          "effective_capabilities": false
+        },
+        "instances": 6
+      }
+    ]
+  },
+  "rounds": [
+    {
+      "order": [
+        "prior",
+        "candidate"
+      ],
+      "prior": {
+        "launch_to_ready_ms": 1108.003221,
+        "ready_cpu_s": 1.1,
+        "quiet_ms": 300.403889,
+        "quiet_cpu_s": 0.3,
+        "pre_save_cpu_s": 1.4,
+        "pre_save_rss_mib": 248.25390625,
+        "quiet_gaps_us": [],
+        "quiet_max_gap_ms": null
+      },
+      "candidate": {
+        "launch_to_ready_ms": 1100.444265,
+        "ready_cpu_s": 1.08,
+        "quiet_ms": 300.153596,
+        "quiet_cpu_s": 0.58,
+        "pre_save_cpu_s": 1.66,
+        "pre_save_rss_mib": 498.45703125,
+        "quiet_gaps_us": [
+          2670,
+          680,
+          763,
+          883,
+          3056,
+          565,
+          561,
+          884,
+          666
+        ],
+        "quiet_max_gap_ms": 3.056
+      }
+    },
+    {
+      "order": [
+        "candidate",
+        "prior"
+      ],
+      "candidate": {
+        "launch_to_ready_ms": 1078.053558,
+        "ready_cpu_s": 1.07,
+        "quiet_ms": 300.174003,
+        "quiet_cpu_s": 0.45,
+        "pre_save_cpu_s": 1.52,
+        "pre_save_rss_mib": 498.453125,
+        "quiet_gaps_us": [
+          3252,
+          760,
+          508
+        ],
+        "quiet_max_gap_ms": 3.252
+      },
+      "prior": {
+        "launch_to_ready_ms": 1067.356032,
+        "ready_cpu_s": 1.05,
+        "quiet_ms": 300.429974,
+        "quiet_cpu_s": 0.3,
+        "pre_save_cpu_s": 1.35,
+        "pre_save_rss_mib": 248.25390625,
+        "quiet_gaps_us": [],
+        "quiet_max_gap_ms": null
+      }
+    },
+    {
+      "order": [
+        "prior",
+        "candidate"
+      ],
+      "prior": {
+        "launch_to_ready_ms": 1068.406771,
+        "ready_cpu_s": 1.06,
+        "quiet_ms": 300.385723,
+        "quiet_cpu_s": 0.3,
+        "pre_save_cpu_s": 1.36,
+        "pre_save_rss_mib": 248.25,
+        "quiet_gaps_us": [],
+        "quiet_max_gap_ms": null
+      },
+      "candidate": {
+        "launch_to_ready_ms": 1053.521768,
+        "ready_cpu_s": 1.04,
+        "quiet_ms": 300.144043,
+        "quiet_cpu_s": 0.46,
+        "pre_save_cpu_s": 1.5,
+        "pre_save_rss_mib": 498.453125,
+        "quiet_gaps_us": [
+          1346,
+          509,
+          1336,
+          514,
+          652
+        ],
+        "quiet_max_gap_ms": 1.346
+      }
+    }
+  ],
+  "medians": {
+    "prior": {
+      "launch_to_ready_ms": 1068.406771,
+      "ready_cpu_s": 1.06,
+      "quiet_ms": 300.403889,
+      "quiet_cpu_s": 0.3,
+      "pre_save_cpu_s": 1.36,
+      "pre_save_rss_mib": 248.25390625,
+      "quiet_max_gap_ms": null,
+      "windows_with_gap": 0
+    },
+    "candidate": {
+      "launch_to_ready_ms": 1078.053558,
+      "ready_cpu_s": 1.07,
+      "quiet_ms": 300.153596,
+      "quiet_cpu_s": 0.46,
+      "pre_save_cpu_s": 1.52,
+      "pre_save_rss_mib": 498.453125,
+      "quiet_max_gap_ms": 3.056,
+      "windows_with_gap": 3
+    }
+  },
+  "publication_group": "mirror"
+}

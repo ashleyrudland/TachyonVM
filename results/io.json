@@ -1,0 +1,224 @@
+{
+  "publication_group": "hvf-io-1",
+  "backend": "Hypervisor.framework",
+  "vcpus": 1,
+  "ram_mib": 512,
+  "disk_mib": 128,
+  "host_cache": "warm",
+  "guest_io": "O_DIRECT",
+  "warmup_ms": 50,
+  "timed_ms": 500,
+  "rounds": 5,
+  "bloodvm_revision": "da15244a9f85af3a433de4ce1bbb3e2601c53dc9",
+  "probe_adler32": "79a73ca0",
+  "disk_sha256": "a18808a76f68b531b4574a110c9ccfc979b27b1cc720e7fdda89e706fada8d35",
+  "assets_sha256": {
+    "Image": "10fb17188c2e9eaabe5eac159f24edd8314a263b3e2633b40eb7a4cfb76784d9",
+    "io.cpio": "78c87aaa59e307988f3ab0afd6643d5de301d7c1fc1c4b25dc708b8e407054db",
+    "io.c": "b576b9bf630e64010650bf7976ad209ea45fcebd03ffccbb412674f57f30fcc7"
+  },
+  "binaries_sha256": {
+    "BloodVM": "fc6e993a7ad3038ef7ae4ccc092a2b91243c2972c5ed3f694273c879aa96204d",
+    "TachyonVM": "bf11a1f35ed2d675ea49a7f667432759bb5f99495bf29d227e0aacb555b5a352"
+  },
+  "medians_across_boots": {
+    "BloodVM": {
+      "disk-read-4k": {
+        "median_us": 7.71,
+        "p95_us": 11.04
+      },
+      "disk-read-4k-q32": {
+        "iops": 501942.0
+      },
+      "disk-read-1m-scattered": {
+        "median_us": 103.92,
+        "p95_us": 126.0
+      }
+    },
+    "TachyonVM": {
+      "disk-read-4k": {
+        "median_us": 5.25,
+        "p95_us": 8.12
+      },
+      "disk-read-4k-q32": {
+        "iops": 955848.0
+      },
+      "disk-read-1m-scattered": {
+        "median_us": 57.25,
+        "p95_us": 66.54
+      }
+    }
+  },
+  "samples": [
+    {
+      "round": 1,
+      "monitor": "BloodVM",
+      "metrics": {
+        "disk-read-4k": {
+          "median_us": 7.67,
+          "p95_us": 11.04
+        },
+        "disk-read-4k-q32": {
+          "iops": 501942.0
+        },
+        "disk-read-1m-scattered": {
+          "median_us": 106.21,
+          "p95_us": 125.25
+        }
+      }
+    },
+    {
+      "round": 1,
+      "monitor": "TachyonVM",
+      "metrics": {
+        "disk-read-4k": {
+          "median_us": 5.25,
+          "p95_us": 7.88
+        },
+        "disk-read-4k-q32": {
+          "iops": 955848.0
+        },
+        "disk-read-1m-scattered": {
+          "median_us": 57.42,
+          "p95_us": 66.33
+        }
+      }
+    },
+    {
+      "round": 2,
+      "monitor": "TachyonVM",
+      "metrics": {
+        "disk-read-4k": {
+          "median_us": 5.33,
+          "p95_us": 6.62
+        },
+        "disk-read-4k-q32": {
+          "iops": 957588.0
+        },
+        "disk-read-1m-scattered": {
+          "median_us": 56.54,
+          "p95_us": 66.54
+        }
+      }
+    },
+    {
+      "round": 2,
+      "monitor": "BloodVM",
+      "metrics": {
+        "disk-read-4k": {
+          "median_us": 7.83,
+          "p95_us": 11.04
+        },
+        "disk-read-4k-q32": {
+          "iops": 501006.0
+        },
+        "disk-read-1m-scattered": {
+          "median_us": 103.79,
+          "p95_us": 126.0
+        }
+      }
+    },
+    {
+      "round": 3,
+      "monitor": "BloodVM",
+      "metrics": {
+        "disk-read-4k": {
+          "median_us": 7.67,
+          "p95_us": 11.0
+        },
+        "disk-read-4k-q32": {
+          "iops": 498258.0
+        },
+        "disk-read-1m-scattered": {
+          "median_us": 103.92,
+          "p95_us": 121.08
+        }
+      }
+    },
+    {
+      "round": 3,
+      "monitor": "TachyonVM",
+      "metrics": {
+        "disk-read-4k": {
+          "median_us": 5.29,
+          "p95_us": 8.12
+        },
+        "disk-read-4k-q32": {
+          "iops": 961496.0
+        },
+        "disk-read-1m-scattered": {
+          "median_us": 57.29,
+          "p95_us": 68.33
+        }
+      }
+    },
+    {
+      "round": 4,
+      "monitor": "TachyonVM",
+      "metrics": {
+        "disk-read-4k": {
+          "median_us": 5.17,
+          "p95_us": 8.25
+        },
+        "disk-read-4k-q32": {
+          "iops": 955293.0
+        },
+        "disk-read-1m-scattered": {
+          "median_us": 57.25,
+          "p95_us": 66.88
+        }
+      }
+    },
+    {
+      "round": 4,
+      "monitor": "BloodVM",
+      "metrics": {
+        "disk-read-4k": {
+          "median_us": 7.75,
+          "p95_us": 11.17
+        },
+        "disk-read-4k-q32": {
+          "iops": 507320.0
+        },
+        "disk-read-1m-scattered": {
+          "median_us": 105.79,
+          "p95_us": 126.62
+        }
+      }
+    },
+    {
+      "round": 5,
+      "monitor": "BloodVM",
+      "metrics": {
+        "disk-read-4k": {
+          "median_us": 7.71,
+          "p95_us": 11.0
+        },
+        "disk-read-4k-q32": {
+          "iops": 516763.0
+        },
+        "disk-read-1m-scattered": {
+          "median_us": 103.75,
+          "p95_us": 129.12
+        }
+      }
+    },
+    {
+      "round": 5,
+      "monitor": "TachyonVM",
+      "metrics": {
+        "disk-read-4k": {
+          "median_us": 5.17,
+          "p95_us": 8.21
+        },
+        "disk-read-4k-q32": {
+          "iops": 949937.0
+        },
+        "disk-read-1m-scattered": {
+          "median_us": 57.25,
+          "p95_us": 65.54
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,468 @@
+// One KVM vCPU and one control pipe. x86 uses a persistent copy worker.
+// The ARM monitor forks only when the vCPU is stopped and no helpers exist.
+#include "store.hpp"
+#include <cerrno>
+#include <csignal>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/mman.h>
+#include <linux/futex.h>
+#include <memory>
+#include <stdexcept>
+#include <sys/time.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace {
+using namespace tachyon;
+void require(bool ok, const char* msg) {
+    if (!ok) throw std::runtime_error(msg);
+}
+void send_all(int fd, const void* p, size_t n) {
+    const char* data = static_cast<const char*>(p);
+    while (n) {
+        auto count = write(fd, data, n);
+        if (count < 0 && errno == EINTR) continue;
+        require(count > 0, "pipe write failed");
+        data += count;
+        n -= count;
+    }
+}
+void ack(int fd) { send_all(fd, "K", 1); }
+#ifdef TACHYON_API
+char command(bool payload = false) {
+#else
+char command() {
+#endif
+    char c = 0;
+    ssize_t rc;
+    do rc = read(0, &c, 1); while (rc < 0 && errno == EINTR);
+    require(rc >= 0, "pipe read failed");
+#ifdef TACHYON_API
+    // EOF at a command boundary means quit. It must never inject a 'Q'.
+    require(!payload || rc == 1, "missing UART byte");
+#endif
+    return rc == 0 ? 'Q' : c;
+}
+
+void wake(int) {}
+void controls() {
+    struct sigaction sa{};
+    sa.sa_handler = wake;
+    sigemptyset(&sa.sa_mask);
+    sigset_t signals;
+    sigemptyset(&signals);
+    for (int sig : {SIGIO, SIGALRM, SIGCHLD}) {
+        sigaddset(&signals, sig);
+        require(!sigaction(sig, &sa, nullptr), "cannot install KVM interrupt handler");
+    }
+    require(!sigprocmask(SIG_UNBLOCK, &signals, nullptr), "cannot unblock control signals");
+    int flags = fcntl(0, F_GETFL);
+    require(flags >= 0 && fcntl(0, F_SETOWN, getpid()) >= 0 &&
+            fcntl(0, F_SETFL, flags | O_ASYNC) >= 0, "cannot watch command pipe");
+    // SIGIO normally interrupts KVM_RUN directly. Bound the small race
+    // between polling the pipe and entering KVM even on a silent guest.
+    itimerval timer{};
+    timer.it_interval.tv_usec = timer.it_value.tv_usec = 10000;
+    require(!setitimer(ITIMER_REAL, &timer, nullptr), "cannot arm KVM watchdog");
+}
+bool pending() {
+    pollfd p{0, POLLIN, 0};
+    int n;
+    do n = poll(&p, 1, 0); while (n < 0 && errno == EINTR);
+    require(n >= 0, "cannot poll command pipe");
+    return n != 0;
+}
+
+// Keep workers off the vCPU within the affinity mask granted to this process.
+struct Placement {
+    unsigned long helpers[16]{};
+    bool active = false, attempted = false;
+    unsigned long all[16]{};
+    void release() { if (active) syscall(SYS_sched_setaffinity, 0, sizeof(all), all); }
+    void pin() {
+        if (!active) return;
+        unsigned long cpu[16];
+        for (unsigned i = 0; i < 16; ++i) cpu[i] = all[i] ^ helpers[i];
+        syscall(SYS_sched_setaffinity, 0, sizeof(cpu), cpu);
+    }
+    void reserve() {
+        attempted = true;
+        unsigned long cpu[16]{};
+        if (syscall(SYS_sched_getaffinity, 0, sizeof(helpers), helpers) < 0) return;
+        unsigned count = 0, last = 1024;
+        for (unsigned i = 0; i < 1024; i++) if (helpers[i/64] & (1ul << (i%64))) {
+            last = i;
+            ++count;
+        }
+        if (count < 3) return;
+        // Prefer the CPU we already occupy, avoiding a migration on launch.
+        unsigned here;
+        if (!syscall(SYS_getcpu, &here, nullptr, nullptr) && here < 1024 &&
+            (helpers[here/64] & (1ul << (here%64)))) last = here;
+        cpu[last/64] = 1ul << (last%64);
+        std::memcpy(all, helpers, sizeof(all));
+        helpers[last/64] &= ~cpu[last/64];
+        active = syscall(SYS_sched_setaffinity, 0, sizeof(cpu), cpu) == 0;
+    }
+    void worker() {
+        if (active) syscall(SYS_sched_setaffinity, 0, sizeof(helpers), helpers);
+    }
+};
+Placement cpus;
+
+bool run_guest(Machine& vm) {
+    int c = vm.run();
+    require(c != -2, "guest shut down");
+    if (c >= 0) {
+        const char byte = char(c);
+        send_all(1, &byte, 1);
+    }
+    return c == 1;
+}
+struct Checkpoint {
+    const char* path;
+    int reply;
+    CpuState saved{};
+    Ram* reference = nullptr;
+    Checkpoint(const char* file, int fd) : path(file), reply(fd) {}
+
+#ifdef __x86_64__
+    // One worker owns the mirror until it asks the vCPU thread to finish
+    // the copy. A release/acquire handoff protects both RAM and CPU state.
+    enum State : uint32_t { Idle, Requested, StopGuest, Write, Quit };
+    uint32_t phase = Idle;
+    std::thread helper;
+    std::unique_ptr<Ram> mirror;
+    static constexpr unsigned Words = RamSize / 4096 / 64;
+    uint64_t map[Words]{};
+
+    void signal(State state) {
+        rv::publish(&phase, state);
+        syscall(SYS_futex, &phase, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+    }
+    void wait(State state, const timespec* timeout = nullptr) {
+        // The caller checks the predicate again after interrupts and races.
+        syscall(SYS_futex, &phase, FUTEX_WAIT_PRIVATE, state, timeout, nullptr, 0);
+    }
+
+    void refresh(Machine& vm, const Ram& ram, bool running, bool background = false) {
+        vm.dirty_pages(map);
+        unsigned count = 0;
+        for (auto bits : map) count += __builtin_popcountll(bits);
+        // Only manual logging allows us to inspect bits without retiring
+        // them. Keep small changes pending until there is an actual request.
+        if (!count || (background && count < (48 * rv::MiB / 4096))) return;
+        const bool split = running && vm.manual_logging();
+        // Below 512 KiB, finish with one stopped copy. No bits have been
+        // cleared, so writes after this sample are included in that copy.
+        if (split && count < 128) return;
+
+        // Re-arm writes before copying. Limiting each dense clear to 4 MiB
+        // lets KVM resume the guest between MMU updates. During the stopped
+        // pass keep bits set for the next request on manual-logging hosts.
+        // A sparse batch may span 32 MiB. Each set bit still names one page.
+        constexpr unsigned SparseBatch = 128;
+        static_assert(Words % SparseBatch == 0 && (Words & (Words - 1)) == 0);
+        const bool sparse = split && count < 2048;
+        const unsigned batch = count >= 2048 ? 16 : SparseBatch;
+        for (unsigned offset = 0; offset < Words; offset += batch) {
+            // Separate adjacent hot regions with work elsewhere in RAM.
+            // The odd stride permutes all the power-of-two batches once.
+            // Keep the stopped pass sequential so it can drain every bit.
+            const unsigned i = sparse ? (offset * 5) % Words : offset;
+            uint64_t any = 0;
+            for (unsigned j = i; j < i + batch; ++j) any |= map[j];
+            if (!any) continue;
+            if (sparse) {
+                // Sparse writes take very little time to copy. Space out
+                // successive TLB invalidations so the vCPU can make progress.
+                timespec t{0, 80000};
+                nanosleep(&t, nullptr);
+            }
+            if (split) vm.clear_pages(map + i, i * 64, batch * 64);
+            for (unsigned j = i; j < i + batch; ++j) {
+                for (auto bits = map[j]; bits; bits &= bits - 1) {
+                    size_t offset = (j * 64 + __builtin_ctzll(bits)) * 4096;
+                    mirror->invalidate(offset);
+                    std::memcpy(mirror->data + offset, ram.data + offset, 4096);
+                }
+            }
+        }
+    }
+    void work(Machine& vm, const Ram& ram) {
+        cpus.worker();
+        vm.set_memory(ram.data, true);
+        mirror = std::make_unique<Ram>();
+        // Start logging before reading any bytes. Writes racing this seed
+        // remain in KVM's bitmap, including newly allocated guest pages.
+        BundleWriter encoder;
+        if (vm.manual_logging()) {
+            vm.dirty_pages(map);
+            // Start with an all-dirty bitmap when supported. Enable
+            // protection gradually, before sampling anonymous residency.
+            for (unsigned i = 0; i < Words; i += 16) {
+                vm.clear_pages(map + i, i * 64, 16 * 64);
+                timespec t{0, 100000};
+                nanosleep(&t, nullptr);
+            }
+        }
+        seed_mirror(ram, *mirror);
+        const timespec interval{0, 8000000};
+        for (;;) {
+            while (rv::load(&phase) == Idle) {
+                wait(Idle, vm.manual_logging() ? &interval : nullptr);
+                if (vm.manual_logging() && rv::load(&phase) == Idle)
+                    refresh(vm, ram, true, true);
+            }
+            if (rv::load(&phase) == Quit) return;
+            refresh(vm, ram, true);
+            if (!rv::claim(&phase, Requested, StopGuest)) return;
+            vm.kick();
+            while (rv::load(&phase) == StopGuest) wait(StopGuest);
+            if (rv::load(&phase) == Quit) return;
+            encoder.save(path, saved, *mirror);
+            // Keep subsequent control replies behind this acknowledgement.
+            ack(reply);
+            if (!rv::claim(&phase, Write, Idle)) return;
+            syscall(SYS_futex, &phase, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+        }
+    }
+    void launch(Machine& vm, const Ram& ram) {
+        helper = std::thread([&] {
+            try {
+                work(vm, ram);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "checkpoint: %s\n", e.what());
+                _exit(1);
+            }
+        });
+    }
+    void prepare(Machine& vm, const Ram& ram) {
+        signal(Requested);
+        if (!helper.joinable()) launch(vm, ram);
+        while (rv::load(&phase) == Requested) run_guest(vm);
+    }
+    void reap(bool command_pending) {
+        // EOF can follow a live request before publication completes.
+        // Drain the writer so that closing stdin does not lose its reply.
+        if (command_pending)
+            while (rv::load(&phase) == Write) wait(Write);
+    }
+    void dispatch(Machine& vm, const Ram& ram) {
+        refresh(vm, ram, false);
+        signal(Write);
+    }
+    ~Checkpoint() {
+        signal(Quit);
+        if (helper.joinable()) helper.join();
+        delete reference;
+    }
+#else
+    pid_t writer = 0;
+    // ARM KVM uses the portable fork path for every live save.
+    void reap(bool wait) {
+        if (!writer) return;
+        int status;
+        pid_t rc;
+        do rc = waitpid(writer, &status, wait ? 0 : WNOHANG); while (rc < 0 && errno == EINTR);
+        if (!rc) return;
+        require(rc == writer && WIFEXITED(status) && !WEXITSTATUS(status), "checkpoint child failed");
+        writer = 0;
+        ack(reply);
+    }
+    void dispatch(Machine&, const Ram& ram) {
+        writer = fork();
+        require(writer >= 0, "fork checkpoint writer failed");
+        if (!writer) {
+            try {
+                cpus.worker();
+                save_image(path, saved, ram, true);
+                _exit(0);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "checkpoint: %s\n", e.what());
+                _exit(1);
+            }
+        }
+    }
+    ~Checkpoint() { delete reference; }
+#endif
+    void save(Machine& vm, const Ram& ram, char op) {
+        if (op != 'S' && !cpus.attempted) cpus.reserve();
+#ifdef __x86_64__
+        if (op != 'S') prepare(vm, ram);
+#endif
+        vm.save(saved);
+        if (op == 'S') {
+            cpus.release();
+            save_image(path, saved, ram, false);
+            cpus.pin();
+            ack(reply);
+            return;
+        }
+        if (op == 'V') {
+            require(!reference, "unverified snapshot");
+            reference = new Ram;
+            std::memcpy(reference->data, ram.data, RamSize);
+        }
+        dispatch(vm, ram);
+    }
+    void verify(const Ram& ram, bool live) {
+        require(!live || reference, "no reference for live snapshot");
+        Ram decoded;
+        CpuState state{};
+        Loader verify_loader;
+        verify_loader.kvm = true;
+        load_image(path, state, decoded, &verify_loader);
+        verify_loader.finish();
+        const auto bytes = live ? reference->data : ram.data;
+        require(!std::memcmp(&saved, &state, sizeof(saved)), "checkpoint CPU or device mismatch");
+        require(!std::memcmp(bytes, decoded.data, RamSize), "checkpoint RAM mismatch");
+        uint32_t changed = 0;
+        if (live) {
+            for (size_t i = 0; i < RamSize; i += 4096)
+                changed += std::memcmp(bytes + i, ram.data + i, 4096) != 0;
+            delete reference;
+            reference = nullptr;
+        }
+        ack(reply);
+        if (live) send_all(reply, &changed, sizeof(changed));
+    }
+};
+}
+
+int main(int argc, char** argv) try {
+    require(argc == 3 || argc == 6, "usage: tachyonvm CHECKPOINT ACK_FD [KERNEL INITRD BOOT_ARGS]");
+    const int reply = std::atoi(argv[2]);
+    const bool boot = argc == 6;
+#ifdef __x86_64__
+    Machine vm;
+#endif
+    ack(reply);
+    char start = command();
+#ifdef TACHYON_API
+    // Hold a restored vCPU before its first KVM_RUN, without queuing a ping.
+    const bool hold = !boot && start == 'H';
+    if (hold) start = 'L';
+#endif
+    require(start == 'B' || (!boot && start == 'L'), "expected boot or restore");
+    Ram ram;
+    Checkpoint snap{argv[1], reply};
+    Loader loader;
+#ifdef __x86_64__
+    loader.kvm = true;
+    vm.fault = Loader::fault;
+    vm.opaque = &loader;
+    bool prepare_live = boot && !std::getenv("TACHYON_ON_DEMAND");
+    if (boot) {
+        if (prepare_live) cpus.reserve();
+        vm.attach(ram.data);
+    } else {
+        // Validate the snapshot alongside KVM setup. Keep the decoder's
+        // mapping changes out of the vCPU and device restore path.
+        cpus.reserve();
+        if (cpus.active) syscall(SYS_getcpu, &loader.vcpu, nullptr, nullptr);
+        loader.blocked = 1;
+        std::thread prep([&] {
+            cpus.worker();
+            try {
+                load_image(snap.path, snap.saved, ram, &loader);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "load: %s\n", e.what());
+                _exit(1);
+            }
+        });
+        try {
+            vm.attach(ram.data);
+        } catch (...) {
+            loader.allow_publication();
+            prep.join();
+            throw;
+        }
+        prep.join();
+    }
+
+#else
+    Machine vm(ram.data);
+    if (!boot) load_image(snap.path, snap.saved, ram, &loader);
+#endif
+    if (boot) {
+        auto info = load_guest(ram.data, argv[3], argv[4], argv[5]);
+        vm.boot(info.pc, info.params);
+    } else {
+        vm.restore(snap.saved);
+        if (loader.demand) loader.allow_publication();
+        if (start == 'B') vm.send('p');
+    }
+    controls();
+    ack(reply);
+    bool paused = false, have_paused_save = false;
+#ifdef TACHYON_API
+    paused = hold;
+#endif
+    for (;;) {
+        snap.reap(false);
+        if (!paused && !pending()) {
+            const bool ready = run_guest(vm);
+#ifdef __x86_64__
+            // The guest signals readiness with SOH on its UART. Defer the
+            // background mirror until then, avoiding dirty tracking during
+            // startup. An earlier live request always starts it immediately.
+            if (ready && prepare_live) {
+                prepare_live = false;
+                if (!snap.helper.joinable()) snap.launch(vm, ram);
+            }
+#else
+            (void)ready;
+#endif
+            continue;
+        }
+        char op = command();
+        snap.reap(true);
+        if (op == 'Q') return 0;
+        if (op == 'M') {
+            ack(reply);
+            send_all(reply, loader.demand ? "F" : "E", 1);
+            continue;
+        }
+        if (op == 'P') paused = true;
+        else if (op == 'U') {
+            paused = false;
+            have_paused_save = false;
+        } else if (op == 'S' || op == 'C' || op == 'V') {
+            require(paused == (op == 'S'), "wrong VM state for snapshot");
+            loader.finish();
+            snap.save(vm, ram, op);
+            have_paused_save = op == 'S';
+            continue;
+        } else if (op == 'X' || op == 'I') {
+            require(paused == (op == 'I'), "wrong VM state for verification");
+            // Restoring the KVM wall clock can update its shared page
+            // before the first instruction. I compares only a paused save.
+            require(op != 'I' || have_paused_save, "no snapshot from this pause");
+            loader.finish();
+            snap.verify(ram, op == 'X');
+            continue;
+        } else if (op == 'p' || op == 's' || op == 'w' || op == 'f') vm.send(op);
+#ifdef TACHYON_API
+        else if (op == 'T') {
+            // Consume the whole frame even if the sender must retry later.
+            const auto byte = static_cast<unsigned char>(command(true));
+            if (!vm.can_send()) {
+                send_all(reply, "F", 1);
+                continue;
+            }
+            vm.send(byte);
+        }
+#endif
+        else throw std::runtime_error("unknown monitor command");
+        ack(reply);
+    }
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "tachyonvm: %s\n", e.what());
+    return 1;
+}

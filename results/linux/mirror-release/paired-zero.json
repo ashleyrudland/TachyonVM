@@ -1,0 +1,1194 @@
+{
+  "environment": {
+    "backend": "KVM",
+    "credentials": {
+      "non_root": true,
+      "effective_capabilities": false
+    },
+    "filesystem": "tmpfs",
+    "vcpus": 1,
+    "mib": 512,
+    "boot_args": "console=ttyS0 quiet reboot=k panic=1",
+    "versions": {
+      "bloodvm": "BloodVM v0.1.0 (Firecracker API v1.19.0)",
+      "firecracker": "Firecracker v1.19.0"
+    },
+    "binaries_sha256": {
+      "tachyonvm": "b4f7100ecb626a7e0c4626cad7fbbd779372fe190b36b0a0ae996ea69384170b",
+      "bloodvm": "4e977448ddef67aebe19e31d3d6eb7988fe2cd1c0500cc960fad219b50395b0c",
+      "firecracker": "2f356bb4eeb6b2a2d7985825f68d88025a15d61b3018143c641c692de9da7c7a"
+    },
+    "assets_sha256": {
+      "Image": "9cb9fd35172f639bbdf0ccde6274e0a13175efb8278117fc5d1b0db1f039afef",
+      "busy.cpio": "8a39fe071221d4984fdf7f0ebfd9856cda8ca71fa6f3e0d789017833da033eb7",
+      "restored.cpio": "49ab8d3fab3de6e3e34e778dc599686bc50ccb05cd46ce7442e2c710851e46cf"
+    },
+    "userfaultfd_access": false,
+    "publication_group": "mirror"
+  },
+  "runs": 9,
+  "rounds": [
+    {
+      "order": [
+        "prior",
+        "candidate"
+      ],
+      "live": {
+        "prior": {
+          "first_gap_ms": 8.123,
+          "gap_ms": [
+            0.963,
+            0.864,
+            1.566,
+            0.992,
+            0.531,
+            0.673,
+            1.057,
+            0.935,
+            0.758
+          ],
+          "first_total_ms": 70.669804,
+          "total_ms": [
+            86.044544,
+            73.357571,
+            72.815415,
+            81.791632,
+            70.848635,
+            73.024927,
+            73.564401,
+            72.815131,
+            72.16631
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178790400,
+          "changed_4k_pages": [
+            32,
+            41
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.422,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.144174,
+              "elapsed_ms": 25.344217,
+              "gaps_ms": [
+                25.443
+              ],
+              "matched_ms": 25.443
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.128837,
+              "elapsed_ms": 55.288268,
+              "gaps_ms": [
+                55.422
+              ],
+              "matched_ms": 55.422
+            }
+          ],
+          "probe_attempts_ms": [
+            25.443,
+            55.422
+          ]
+        },
+        "candidate": {
+          "first_gap_ms": 0.0,
+          "gap_ms": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_total_ms": 46.34424,
+          "total_ms": [
+            61.126994,
+            60.251809,
+            63.588865,
+            64.684952,
+            63.73417,
+            68.091929,
+            64.790956,
+            63.048489,
+            65.198615
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 177950720,
+          "changed_4k_pages": [
+            33,
+            38
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.433,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.130387,
+              "elapsed_ms": 25.350501,
+              "gaps_ms": [
+                25.464
+              ],
+              "matched_ms": 25.464
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.139893,
+              "elapsed_ms": 55.342685,
+              "gaps_ms": [
+                55.433
+              ],
+              "matched_ms": 55.433
+            }
+          ],
+          "probe_attempts_ms": [
+            25.464,
+            55.433
+          ]
+        }
+      }
+    },
+    {
+      "order": [
+        "candidate",
+        "prior"
+      ],
+      "live": {
+        "candidate": {
+          "first_gap_ms": 0.0,
+          "gap_ms": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_total_ms": 47.356509,
+          "total_ms": [
+            74.229053,
+            76.553689,
+            78.119671,
+            78.239706,
+            78.094987,
+            77.234228,
+            78.041022,
+            77.498162,
+            78.207901
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178413568,
+          "changed_4k_pages": [
+            31,
+            35
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.446,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.163769,
+              "elapsed_ms": 25.426171,
+              "gaps_ms": [
+                25.534
+              ],
+              "matched_ms": 25.534
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.145393,
+              "elapsed_ms": 55.333866,
+              "gaps_ms": [
+                55.446
+              ],
+              "matched_ms": 55.446
+            }
+          ],
+          "probe_attempts_ms": [
+            25.534,
+            55.446
+          ]
+        },
+        "prior": {
+          "first_gap_ms": 7.745,
+          "gap_ms": [
+            0.675,
+            1.138,
+            1.353,
+            1.032,
+            0.515,
+            1.025,
+            0.915,
+            0.974,
+            0.974
+          ],
+          "first_total_ms": 69.301921,
+          "total_ms": [
+            70.130213,
+            68.494864,
+            76.926133,
+            82.475947,
+            81.817544,
+            83.747089,
+            74.373755,
+            69.311504,
+            84.669443
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178130944,
+          "changed_4k_pages": [
+            34,
+            34
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.407,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.160923,
+              "elapsed_ms": 25.326324,
+              "gaps_ms": [
+                25.423
+              ],
+              "matched_ms": 25.423
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.134321,
+              "elapsed_ms": 55.276502,
+              "gaps_ms": [
+                55.407
+              ],
+              "matched_ms": 55.407
+            }
+          ],
+          "probe_attempts_ms": [
+            25.423,
+            55.407
+          ]
+        }
+      }
+    },
+    {
+      "order": [
+        "prior",
+        "candidate"
+      ],
+      "live": {
+        "prior": {
+          "first_gap_ms": 8.171,
+          "gap_ms": [
+            0.816,
+            0.941,
+            1.475,
+            1.156,
+            0.525,
+            0.681,
+            0.964,
+            1.401,
+            0.745
+          ],
+          "first_total_ms": 67.772251,
+          "total_ms": [
+            73.714873,
+            72.517093,
+            73.233858,
+            74.54953,
+            76.025899,
+            82.312407,
+            74.453841,
+            82.838305,
+            71.521306
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178163712,
+          "changed_4k_pages": [
+            30,
+            33
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.401,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.119484,
+              "elapsed_ms": 25.286685,
+              "gaps_ms": [
+                25.417
+              ],
+              "matched_ms": 25.417
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.133902,
+              "elapsed_ms": 55.303389,
+              "gaps_ms": [
+                55.401
+              ],
+              "matched_ms": 55.401
+            }
+          ],
+          "probe_attempts_ms": [
+            25.417,
+            55.401
+          ]
+        },
+        "candidate": {
+          "first_gap_ms": 0.0,
+          "gap_ms": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_total_ms": 48.775438,
+          "total_ms": [
+            62.790802,
+            62.125948,
+            60.809863,
+            62.329416,
+            63.464621,
+            60.910571,
+            60.483392,
+            62.695804,
+            62.420015
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178212864,
+          "changed_4k_pages": [
+            33,
+            30
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.376,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.141859,
+              "elapsed_ms": 25.389338,
+              "gaps_ms": [
+                25.489
+              ],
+              "matched_ms": 25.489
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.130985,
+              "elapsed_ms": 55.300344,
+              "gaps_ms": [
+                55.376
+              ],
+              "matched_ms": 55.376
+            }
+          ],
+          "probe_attempts_ms": [
+            25.489,
+            55.376
+          ]
+        }
+      }
+    },
+    {
+      "order": [
+        "candidate",
+        "prior"
+      ],
+      "live": {
+        "candidate": {
+          "first_gap_ms": 0.0,
+          "gap_ms": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_total_ms": 45.785793,
+          "total_ms": [
+            69.761837,
+            60.45999,
+            60.790956,
+            62.685031,
+            62.355145,
+            61.065782,
+            63.092863,
+            62.75155,
+            62.242145
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178360320,
+          "changed_4k_pages": [
+            31,
+            29
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.43,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.129163,
+              "elapsed_ms": 25.293486,
+              "gaps_ms": [
+                25.409
+              ],
+              "matched_ms": 25.409
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.150509,
+              "elapsed_ms": 55.319489,
+              "gaps_ms": [
+                55.43
+              ],
+              "matched_ms": 55.43
+            }
+          ],
+          "probe_attempts_ms": [
+            25.409,
+            55.43
+          ]
+        },
+        "prior": {
+          "first_gap_ms": 8.046,
+          "gap_ms": [
+            1.096,
+            0.715,
+            1.475,
+            1.039,
+            0.556,
+            0.693,
+            0.817,
+            1.088,
+            1.147
+          ],
+          "first_total_ms": 70.994677,
+          "total_ms": [
+            78.241724,
+            72.101947,
+            77.656219,
+            79.052095,
+            72.21482,
+            74.650727,
+            75.002207,
+            74.021115,
+            74.559948
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178642944,
+          "changed_4k_pages": [
+            31,
+            33
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.448,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.131953,
+              "elapsed_ms": 25.319896,
+              "gaps_ms": [
+                25.419
+              ],
+              "matched_ms": 25.419
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.149141,
+              "elapsed_ms": 55.315765,
+              "gaps_ms": [
+                55.448
+              ],
+              "matched_ms": 55.448
+            }
+          ],
+          "probe_attempts_ms": [
+            25.419,
+            55.448
+          ]
+        }
+      }
+    },
+    {
+      "order": [
+        "prior",
+        "candidate"
+      ],
+      "live": {
+        "prior": {
+          "first_gap_ms": 8.527,
+          "gap_ms": [
+            1.55,
+            0.876,
+            1.645,
+            1.024,
+            0.554,
+            0.558,
+            0.551,
+            0.539,
+            0.566
+          ],
+          "first_total_ms": 70.078289,
+          "total_ms": [
+            85.444862,
+            77.082067,
+            77.375802,
+            87.978925,
+            90.95935,
+            71.787144,
+            73.237408,
+            74.231657,
+            73.600716
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178229248,
+          "changed_4k_pages": [
+            31,
+            36
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.393,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.133244,
+              "elapsed_ms": 25.313728,
+              "gaps_ms": [
+                25.41
+              ],
+              "matched_ms": 25.41
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.140997,
+              "elapsed_ms": 55.268752,
+              "gaps_ms": [
+                55.393
+              ],
+              "matched_ms": 55.393
+            }
+          ],
+          "probe_attempts_ms": [
+            25.41,
+            55.393
+          ]
+        },
+        "candidate": {
+          "first_gap_ms": 0.0,
+          "gap_ms": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_total_ms": 45.742729,
+          "total_ms": [
+            62.19866,
+            62.878424,
+            62.972211,
+            62.6584,
+            61.749645,
+            59.817753,
+            63.076495,
+            62.057581,
+            63.990125
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178757632,
+          "changed_4k_pages": [
+            28,
+            27
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.37,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.141987,
+              "elapsed_ms": 25.333598,
+              "gaps_ms": [
+                25.439
+              ],
+              "matched_ms": 25.439
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.131051,
+              "elapsed_ms": 55.26231,
+              "gaps_ms": [
+                55.37
+              ],
+              "matched_ms": 55.37
+            }
+          ],
+          "probe_attempts_ms": [
+            25.439,
+            55.37
+          ]
+        }
+      }
+    },
+    {
+      "order": [
+        "candidate",
+        "prior"
+      ],
+      "live": {
+        "candidate": {
+          "first_gap_ms": 0.0,
+          "gap_ms": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_total_ms": 46.260698,
+          "total_ms": [
+            63.826477,
+            64.598749,
+            63.418437,
+            64.008447,
+            61.496621,
+            63.472586,
+            63.902288,
+            62.863702,
+            63.409061
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 177967104,
+          "changed_4k_pages": [
+            31,
+            29
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.419,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.137868,
+              "elapsed_ms": 25.282519,
+              "gaps_ms": [
+                25.395
+              ],
+              "matched_ms": 25.395
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.126507,
+              "elapsed_ms": 55.324737,
+              "gaps_ms": [
+                55.419
+              ],
+              "matched_ms": 55.419
+            }
+          ],
+          "probe_attempts_ms": [
+            25.395,
+            55.419
+          ]
+        },
+        "prior": {
+          "first_gap_ms": 8.332,
+          "gap_ms": [
+            0.872,
+            0.547,
+            1.021,
+            1.401,
+            1.506,
+            0.582,
+            0.592,
+            0.545,
+            0.537
+          ],
+          "first_total_ms": 70.210028,
+          "total_ms": [
+            85.272532,
+            71.365962,
+            74.172596,
+            69.83277,
+            73.179907,
+            84.586049,
+            73.044643,
+            73.938042,
+            72.836138
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178020352,
+          "changed_4k_pages": [
+            31,
+            33
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.393,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.134654,
+              "elapsed_ms": 25.299772,
+              "gaps_ms": [
+                25.39
+              ],
+              "matched_ms": 25.39
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.13869,
+              "elapsed_ms": 55.26391,
+              "gaps_ms": [
+                55.393
+              ],
+              "matched_ms": 55.393
+            }
+          ],
+          "probe_attempts_ms": [
+            25.39,
+            55.393
+          ]
+        }
+      }
+    },
+    {
+      "order": [
+        "prior",
+        "candidate"
+      ],
+      "live": {
+        "prior": {
+          "first_gap_ms": 2.5,
+          "gap_ms": [
+            0.903,
+            0.58,
+            1.449,
+            1.144,
+            1.483,
+            0.588,
+            0.592,
+            0.561,
+            0.502
+          ],
+          "first_total_ms": 67.238516,
+          "total_ms": [
+            73.805615,
+            73.264158,
+            75.609778,
+            72.528279,
+            75.371276,
+            73.732739,
+            75.98206,
+            73.387864,
+            73.784097
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178774016,
+          "changed_4k_pages": [
+            30,
+            32
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.371,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.106191,
+              "elapsed_ms": 25.277418,
+              "gaps_ms": [
+                25.377
+              ],
+              "matched_ms": 25.377
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.138935,
+              "elapsed_ms": 55.271602,
+              "gaps_ms": [
+                55.371
+              ],
+              "matched_ms": 55.371
+            }
+          ],
+          "probe_attempts_ms": [
+            25.377,
+            55.371
+          ]
+        },
+        "candidate": {
+          "first_gap_ms": 0.0,
+          "gap_ms": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_total_ms": 46.727141,
+          "total_ms": [
+            62.923072,
+            63.563074,
+            64.078192,
+            63.457533,
+            61.267677,
+            61.722196,
+            62.858541,
+            60.449942,
+            60.056034
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178847744,
+          "changed_4k_pages": [
+            28,
+            32
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.371,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.159952,
+              "elapsed_ms": 25.370175,
+              "gaps_ms": [
+                25.483
+              ],
+              "matched_ms": 25.483
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.143105,
+              "elapsed_ms": 55.278358,
+              "gaps_ms": [
+                55.371
+              ],
+              "matched_ms": 55.371
+            }
+          ],
+          "probe_attempts_ms": [
+            25.483,
+            55.371
+          ]
+        }
+      }
+    },
+    {
+      "order": [
+        "candidate",
+        "prior"
+      ],
+      "live": {
+        "candidate": {
+          "first_gap_ms": 0.0,
+          "gap_ms": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_total_ms": 47.539091,
+          "total_ms": [
+            61.214255,
+            61.367397,
+            64.578223,
+            60.892733,
+            63.465766,
+            63.941246,
+            62.217406,
+            61.661192,
+            62.514927
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178135040,
+          "changed_4k_pages": [
+            29,
+            28
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.425,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.125562,
+              "elapsed_ms": 25.314394,
+              "gaps_ms": [
+                25.464
+              ],
+              "matched_ms": 25.464
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.136678,
+              "elapsed_ms": 55.320898,
+              "gaps_ms": [
+                55.425
+              ],
+              "matched_ms": 55.425
+            }
+          ],
+          "probe_attempts_ms": [
+            25.464,
+            55.425
+          ]
+        },
+        "prior": {
+          "first_gap_ms": 8.478,
+          "gap_ms": [
+            0.672,
+            0.969,
+            1.533,
+            0.978,
+            0.599,
+            1.118,
+            0.993,
+            0.604,
+            0.813
+          ],
+          "first_total_ms": 70.80051,
+          "total_ms": [
+            83.064955,
+            69.509126,
+            68.991859,
+            70.46159,
+            71.882726,
+            72.247693,
+            72.923116,
+            83.594322,
+            76.234
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178900992,
+          "changed_4k_pages": [
+            31,
+            35
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.43,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.13172,
+              "elapsed_ms": 25.332012,
+              "gaps_ms": [
+                25.453
+              ],
+              "matched_ms": 25.453
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.134228,
+              "elapsed_ms": 55.313157,
+              "gaps_ms": [
+                55.43
+              ],
+              "matched_ms": 55.43
+            }
+          ],
+          "probe_attempts_ms": [
+            25.453,
+            55.43
+          ]
+        }
+      }
+    },
+    {
+      "order": [
+        "prior",
+        "candidate"
+      ],
+      "live": {
+        "prior": {
+          "first_gap_ms": 8.353,
+          "gap_ms": [
+            1.688,
+            0.55,
+            1.515,
+            1.0,
+            0.668,
+            0.549,
+            0.558,
+            0.571,
+            0.58
+          ],
+          "first_total_ms": 71.036888,
+          "total_ms": [
+            85.1849,
+            71.695996,
+            77.077119,
+            70.002328,
+            71.793641,
+            73.606008,
+            71.678607,
+            72.303223,
+            74.756892
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 177983488,
+          "changed_4k_pages": [
+            31,
+            35
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.409,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.14245,
+              "elapsed_ms": 25.473195,
+              "gaps_ms": [
+                25.572
+              ],
+              "matched_ms": 25.572
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.130415,
+              "elapsed_ms": 55.314349,
+              "gaps_ms": [
+                55.409
+              ],
+              "matched_ms": 55.409
+            }
+          ],
+          "probe_attempts_ms": [
+            25.572,
+            55.409
+          ]
+        },
+        "candidate": {
+          "first_gap_ms": 0.0,
+          "gap_ms": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "first_total_ms": 45.987533,
+          "total_ms": [
+            75.762322,
+            78.031589,
+            77.076819,
+            80.517571,
+            76.96608,
+            79.508997,
+            78.565681,
+            78.506356,
+            78.166681
+          ],
+          "quiet_gap_ms": 0.0,
+          "allocated_bytes": 178364416,
+          "changed_4k_pages": [
+            31,
+            32
+          ],
+          "restore_mode": "kvm-lazy",
+          "probe_source": "last_timed_save",
+          "probe_ms": 55.362,
+          "clock_probes": [
+            {
+              "target_ms": 25,
+              "held_ms": 25.141276,
+              "elapsed_ms": 25.271381,
+              "gaps_ms": [
+                25.408
+              ],
+              "matched_ms": 25.408
+            },
+            {
+              "target_ms": 55,
+              "held_ms": 55.129432,
+              "elapsed_ms": 55.265425,
+              "gaps_ms": [
+                55.362
+              ],
+              "matched_ms": 55.362
+            }
+          ],
+          "probe_attempts_ms": [
+            25.408,
+            55.362
+          ]
+        }
+      }
+    }
+  ],
+  "binaries_sha256": {
+    "prior": "d5f2db00f86670603830bf1334e706f844fd0e7852201b03efbbc376cf09e83b",
+    "candidate": "b4f7100ecb626a7e0c4626cad7fbbd779372fe190b36b0a0ae996ea69384170b"
+  },
+  "process_credentials": {
+    "TachyonVM": [
+      {
+        "credentials": {
+          "non_root": true,
+          "effective_capabilities": false
+        },
+        "instances": 36
+      }
+    ]
+  },
+  "medians_ms": {
+    "prior": {
+      "first": 70.210028,
+      "repeat": 73.784097
+    },
+    "candidate": {
+      "first": 46.34424,
+      "repeat": 63.092863
+    }
+  },
+  "rate": 0,
+  "checks": 2,
+  "publication_group": "mirror"
+}

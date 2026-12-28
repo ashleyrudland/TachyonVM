@@ -1,0 +1,10 @@
+#!/bin/sh
+mount -t devtmpfs dev /dev
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+ip link set lo up
+export PYTHONDONTWRITEBYTECODE=1
+export OPENBLAS_NUM_THREADS=1
+python3 /srv/service.py &
+node /srv/service.js &
+exec python3 /srv/client.py

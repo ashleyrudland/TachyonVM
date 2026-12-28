@@ -1,0 +1,159 @@
+{
+  "boot_args": "console=ttyS0 quiet reboot=k panic=1 MIB=200 WINDOW=64 RATE=-1",
+  "vcpus": 1,
+  "mib": 512,
+  "method": "Fresh processes and guests, host caches not flushed. No snapshot requested.",
+  "gap_note": "Null if no gap of at least 500 us reported. Gap medians use reporting windows only.",
+  "binaries_sha256": {
+    "prior": "b4f7100ecb626a7e0c4626cad7fbbd779372fe190b36b0a0ae996ea69384170b",
+    "candidate": "78787afd9b8b650dd871796d02589016d79d0d0358df0926c60a2426fb4efa43"
+  },
+  "assets_sha256": {
+    "Image": "9cb9fd35172f639bbdf0ccde6274e0a13175efb8278117fc5d1b0db1f039afef",
+    "busy.cpio": "8a39fe071221d4984fdf7f0ebfd9856cda8ca71fa6f3e0d789017833da033eb7"
+  },
+  "process_credentials": {
+    "TachyonVM": [
+      {
+        "credentials": {
+          "non_root": true,
+          "effective_capabilities": false
+        },
+        "instances": 6
+      }
+    ]
+  },
+  "rounds": [
+    {
+      "order": [
+        "prior",
+        "candidate"
+      ],
+      "prior": {
+        "launch_to_ready_ms": 1092.909758,
+        "ready_cpu_s": 1.08,
+        "quiet_ms": 300.141862,
+        "quiet_cpu_s": 0.47,
+        "pre_save_cpu_s": 1.55,
+        "pre_save_rss_mib": 498.453125,
+        "quiet_gaps_us": [
+          1777,
+          1160,
+          573,
+          568
+        ],
+        "quiet_max_gap_ms": 1.777
+      },
+      "candidate": {
+        "launch_to_ready_ms": 1082.448809,
+        "ready_cpu_s": 1.08,
+        "quiet_ms": 300.172668,
+        "quiet_cpu_s": 0.47,
+        "pre_save_cpu_s": 1.55,
+        "pre_save_rss_mib": 498.453125,
+        "quiet_gaps_us": [
+          1095,
+          553,
+          977,
+          901
+        ],
+        "quiet_max_gap_ms": 1.095
+      }
+    },
+    {
+      "order": [
+        "candidate",
+        "prior"
+      ],
+      "candidate": {
+        "launch_to_ready_ms": 1080.246279,
+        "ready_cpu_s": 1.07,
+        "quiet_ms": 300.160193,
+        "quiet_cpu_s": 0.47,
+        "pre_save_cpu_s": 1.54,
+        "pre_save_rss_mib": 498.45703125,
+        "quiet_gaps_us": [
+          1057,
+          1150,
+          574
+        ],
+        "quiet_max_gap_ms": 1.15
+      },
+      "prior": {
+        "launch_to_ready_ms": 1073.429917,
+        "ready_cpu_s": 1.06,
+        "quiet_ms": 300.133748,
+        "quiet_cpu_s": 0.47,
+        "pre_save_cpu_s": 1.53,
+        "pre_save_rss_mib": 498.45703125,
+        "quiet_gaps_us": [
+          1231,
+          515,
+          1194,
+          1352,
+          700
+        ],
+        "quiet_max_gap_ms": 1.352
+      }
+    },
+    {
+      "order": [
+        "prior",
+        "candidate"
+      ],
+      "prior": {
+        "launch_to_ready_ms": 1067.181865,
+        "ready_cpu_s": 1.05,
+        "quiet_ms": 300.177348,
+        "quiet_cpu_s": 0.48,
+        "pre_save_cpu_s": 1.53,
+        "pre_save_rss_mib": 498.453125,
+        "quiet_gaps_us": [
+          1070,
+          582,
+          1160,
+          606,
+          581
+        ],
+        "quiet_max_gap_ms": 1.16
+      },
+      "candidate": {
+        "launch_to_ready_ms": 1080.55534,
+        "ready_cpu_s": 1.07,
+        "quiet_ms": 300.190933,
+        "quiet_cpu_s": 0.46,
+        "pre_save_cpu_s": 1.53,
+        "pre_save_rss_mib": 498.45703125,
+        "quiet_gaps_us": [
+          1607,
+          752,
+          532
+        ],
+        "quiet_max_gap_ms": 1.607
+      }
+    }
+  ],
+  "medians": {
+    "prior": {
+      "launch_to_ready_ms": 1073.429917,
+      "ready_cpu_s": 1.06,
+      "quiet_ms": 300.141862,
+      "quiet_cpu_s": 0.47,
+      "pre_save_cpu_s": 1.53,
+      "pre_save_rss_mib": 498.453125,
+      "quiet_max_gap_ms": 1.352,
+      "windows_with_gap": 3
+    },
+    "candidate": {
+      "launch_to_ready_ms": 1080.55534,
+      "ready_cpu_s": 1.07,
+      "quiet_ms": 300.172668,
+      "quiet_cpu_s": 0.47,
+      "pre_save_cpu_s": 1.54,
+      "pre_save_rss_mib": 498.45703125,
+      "quiet_max_gap_ms": 1.15,
+      "windows_with_gap": 3
+    }
+  },
+  "publication_group": "pacing"
+}

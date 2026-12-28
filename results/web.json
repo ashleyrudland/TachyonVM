@@ -1,0 +1,384 @@
+{
+  "publication_group": "hvf-web-1",
+  "backend": "Apple HVF",
+  "vcpus": 1,
+  "guest_mib": 512,
+  "ubuntu": "24.04",
+  "initrd_sha256": "e7a1ee5e25756c516b77de1e49a2244fc75a47cc1869d7920cd8ac440137ac20",
+  "bloodvm_revision": "da15244a9f85af3a433de4ce1bbb3e2601c53dc9",
+  "method": "Guest loopback HTTP plus host serial observation, same service source, no TAP",
+  "results": {
+    "TachyonVM": {
+      "medians": {
+        "save_ms": 48.573625,
+        "max_host_gap_ms": 7.416333,
+        "max_guest_gap_ms": 7.357,
+        "replies": 78,
+        "usual_ms": 3.167396
+      },
+      "trials": [
+        {
+          "save_ms": 182.038459,
+          "max_host_gap_ms": 19.392708,
+          "max_guest_gap_ms": 19.169,
+          "replies": 104,
+          "usual_ms": 3.362229
+        },
+        {
+          "save_ms": 47.897416,
+          "max_host_gap_ms": 8.890208,
+          "max_guest_gap_ms": 8.818,
+          "replies": 77,
+          "usual_ms": 3.081291
+        },
+        {
+          "save_ms": 48.657875,
+          "max_host_gap_ms": 8.175292,
+          "max_guest_gap_ms": 8.113,
+          "replies": 81,
+          "usual_ms": 3.043916
+        },
+        {
+          "save_ms": 51.283792,
+          "max_host_gap_ms": 8.596792,
+          "max_guest_gap_ms": 8.59,
+          "replies": 74,
+          "usual_ms": 3.2272920000000003
+        },
+        {
+          "save_ms": 48.067416,
+          "max_host_gap_ms": 7.006,
+          "max_guest_gap_ms": 6.868,
+          "replies": 79,
+          "usual_ms": 3.168417
+        },
+        {
+          "save_ms": 50.535416,
+          "max_host_gap_ms": 7.220791,
+          "max_guest_gap_ms": 7.301,
+          "replies": 80,
+          "usual_ms": 3.098917
+        },
+        {
+          "save_ms": 48.940459,
+          "max_host_gap_ms": 7.416333,
+          "max_guest_gap_ms": 7.357,
+          "replies": 75,
+          "usual_ms": 3.19325
+        },
+        {
+          "save_ms": 50.86575,
+          "max_host_gap_ms": 6.930041,
+          "max_guest_gap_ms": 6.829,
+          "replies": 75,
+          "usual_ms": 3.201375
+        },
+        {
+          "save_ms": 51.820125,
+          "max_host_gap_ms": 7.117875,
+          "max_guest_gap_ms": 7.008,
+          "replies": 76,
+          "usual_ms": 3.247896
+        },
+        {
+          "save_ms": 47.451417,
+          "max_host_gap_ms": 7.400708,
+          "max_guest_gap_ms": 7.333,
+          "replies": 78,
+          "usual_ms": 3.167396
+        },
+        {
+          "save_ms": 48.416916,
+          "max_host_gap_ms": 7.145584,
+          "max_guest_gap_ms": 7.137,
+          "replies": 72,
+          "usual_ms": 3.407125
+        },
+        {
+          "save_ms": 48.6585,
+          "max_host_gap_ms": 7.939,
+          "max_guest_gap_ms": 7.932,
+          "replies": 73,
+          "usual_ms": 3.215083
+        },
+        {
+          "save_ms": 48.679041,
+          "max_host_gap_ms": 7.267666,
+          "max_guest_gap_ms": 7.169,
+          "replies": 78,
+          "usual_ms": 3.1280419999999998
+        },
+        {
+          "save_ms": 48.573625,
+          "max_host_gap_ms": 8.644667,
+          "max_guest_gap_ms": 8.561,
+          "replies": 69,
+          "usual_ms": 3.45075
+        },
+        {
+          "save_ms": 48.535667,
+          "max_host_gap_ms": 7.793542,
+          "max_guest_gap_ms": 7.698,
+          "replies": 75,
+          "usual_ms": 3.2285
+        },
+        {
+          "save_ms": 48.450792,
+          "max_host_gap_ms": 7.462583,
+          "max_guest_gap_ms": 7.527,
+          "replies": 77,
+          "usual_ms": 3.154125
+        },
+        {
+          "save_ms": 48.624041,
+          "max_host_gap_ms": 8.826625,
+          "max_guest_gap_ms": 8.926,
+          "replies": 78,
+          "usual_ms": 3.0907295
+        },
+        {
+          "save_ms": 47.902125,
+          "max_host_gap_ms": 6.292709,
+          "max_guest_gap_ms": 6.256,
+          "replies": 78,
+          "usual_ms": 3.1825205
+        },
+        {
+          "save_ms": 47.175625,
+          "max_host_gap_ms": 6.838042,
+          "max_guest_gap_ms": 6.73,
+          "replies": 80,
+          "usual_ms": 3.119354
+        },
+        {
+          "save_ms": 48.976667,
+          "max_host_gap_ms": 8.022,
+          "max_guest_gap_ms": 7.923,
+          "replies": 76,
+          "usual_ms": 3.2173125000000002
+        },
+        {
+          "save_ms": 48.124333,
+          "max_host_gap_ms": 7.71875,
+          "max_guest_gap_ms": 7.63,
+          "replies": 80,
+          "usual_ms": 3.136229
+        },
+        {
+          "save_ms": 47.831792,
+          "max_host_gap_ms": 5.774916,
+          "max_guest_gap_ms": 5.657,
+          "replies": 78,
+          "usual_ms": 3.14875
+        },
+        {
+          "save_ms": 48.136542,
+          "max_host_gap_ms": 7.831833,
+          "max_guest_gap_ms": 7.734,
+          "replies": 79,
+          "usual_ms": 3.089
+        },
+        {
+          "save_ms": 48.173042,
+          "max_host_gap_ms": 6.712417,
+          "max_guest_gap_ms": 6.642,
+          "replies": 79,
+          "usual_ms": 3.059333
+        },
+        {
+          "save_ms": 48.7395,
+          "max_host_gap_ms": 7.091625,
+          "max_guest_gap_ms": 6.996,
+          "replies": 80,
+          "usual_ms": 3.09575
+        }
+      ]
+    },
+    "BloodVM": {
+      "medians": {
+        "save_ms": 147.95225,
+        "max_host_gap_ms": 151.661125,
+        "max_guest_gap_ms": 151.627,
+        "replies": 66,
+        "usual_ms": 3.1195835
+      },
+      "trials": [
+        {
+          "save_ms": 176.163625,
+          "max_host_gap_ms": 180.2525,
+          "max_guest_gap_ms": 180.225,
+          "replies": 69,
+          "usual_ms": 2.973
+        },
+        {
+          "save_ms": 161.457875,
+          "max_host_gap_ms": 164.782833,
+          "max_guest_gap_ms": 164.747,
+          "replies": 70,
+          "usual_ms": 2.9543955
+        },
+        {
+          "save_ms": 164.527167,
+          "max_host_gap_ms": 167.882208,
+          "max_guest_gap_ms": 167.9,
+          "replies": 70,
+          "usual_ms": 2.9594375
+        },
+        {
+          "save_ms": 145.308,
+          "max_host_gap_ms": 148.646125,
+          "max_guest_gap_ms": 148.628,
+          "replies": 70,
+          "usual_ms": 2.9809375
+        },
+        {
+          "save_ms": 140.72025,
+          "max_host_gap_ms": 144.060834,
+          "max_guest_gap_ms": 144.042,
+          "replies": 69,
+          "usual_ms": 2.97525
+        },
+        {
+          "save_ms": 141.211834,
+          "max_host_gap_ms": 144.468708,
+          "max_guest_gap_ms": 144.456,
+          "replies": 69,
+          "usual_ms": 2.986875
+        },
+        {
+          "save_ms": 144.729375,
+          "max_host_gap_ms": 148.066666,
+          "max_guest_gap_ms": 148.031,
+          "replies": 67,
+          "usual_ms": 2.986292
+        },
+        {
+          "save_ms": 140.331125,
+          "max_host_gap_ms": 143.619917,
+          "max_guest_gap_ms": 143.58,
+          "replies": 70,
+          "usual_ms": 2.9774165
+        },
+        {
+          "save_ms": 139.218417,
+          "max_host_gap_ms": 142.37725,
+          "max_guest_gap_ms": 142.346,
+          "replies": 68,
+          "usual_ms": 3.0238959999999997
+        },
+        {
+          "save_ms": 139.413417,
+          "max_host_gap_ms": 142.889125,
+          "max_guest_gap_ms": 142.859,
+          "replies": 68,
+          "usual_ms": 3.0539579999999997
+        },
+        {
+          "save_ms": 148.526375,
+          "max_host_gap_ms": 152.20075,
+          "max_guest_gap_ms": 152.173,
+          "replies": 66,
+          "usual_ms": 3.0788539999999998
+        },
+        {
+          "save_ms": 145.481042,
+          "max_host_gap_ms": 149.041083,
+          "max_guest_gap_ms": 149.02,
+          "replies": 66,
+          "usual_ms": 3.1380205
+        },
+        {
+          "save_ms": 149.918708,
+          "max_host_gap_ms": 153.470375,
+          "max_guest_gap_ms": 153.455,
+          "replies": 66,
+          "usual_ms": 3.1233545
+        },
+        {
+          "save_ms": 150.94375,
+          "max_host_gap_ms": 154.379042,
+          "max_guest_gap_ms": 154.359,
+          "replies": 64,
+          "usual_ms": 3.260875
+        },
+        {
+          "save_ms": 147.237541,
+          "max_host_gap_ms": 150.672167,
+          "max_guest_gap_ms": 150.635,
+          "replies": 53,
+          "usual_ms": 3.296084
+        },
+        {
+          "save_ms": 149.131125,
+          "max_host_gap_ms": 152.783125,
+          "max_guest_gap_ms": 152.762,
+          "replies": 65,
+          "usual_ms": 3.243708
+        },
+        {
+          "save_ms": 146.695042,
+          "max_host_gap_ms": 150.023708,
+          "max_guest_gap_ms": 150.006,
+          "replies": 66,
+          "usual_ms": 3.1221045
+        },
+        {
+          "save_ms": 147.622792,
+          "max_host_gap_ms": 151.060458,
+          "max_guest_gap_ms": 150.996,
+          "replies": 66,
+          "usual_ms": 3.1670625
+        },
+        {
+          "save_ms": 152.226709,
+          "max_host_gap_ms": 155.752708,
+          "max_guest_gap_ms": 155.722,
+          "replies": 65,
+          "usual_ms": 3.241625
+        },
+        {
+          "save_ms": 147.95225,
+          "max_host_gap_ms": 151.46725,
+          "max_guest_gap_ms": 151.414,
+          "replies": 62,
+          "usual_ms": 3.164583
+        },
+        {
+          "save_ms": 150.795833,
+          "max_host_gap_ms": 154.313458,
+          "max_guest_gap_ms": 154.279,
+          "replies": 66,
+          "usual_ms": 3.1195835
+        },
+        {
+          "save_ms": 148.346583,
+          "max_host_gap_ms": 151.661125,
+          "max_guest_gap_ms": 151.627,
+          "replies": 66,
+          "usual_ms": 3.194
+        },
+        {
+          "save_ms": 147.190625,
+          "max_host_gap_ms": 151.7745,
+          "max_guest_gap_ms": 151.749,
+          "replies": 65,
+          "usual_ms": 3.10575
+        },
+        {
+          "save_ms": 148.52925,
+          "max_host_gap_ms": 151.853125,
+          "max_guest_gap_ms": 151.812,
+          "replies": 62,
+          "usual_ms": 3.1417915
+        },
+        {
+          "save_ms": 154.212083,
+          "max_host_gap_ms": 161.677875,
+          "max_guest_gap_ms": 161.635,
+          "replies": 65,
+          "usual_ms": 3.122875
+        }
+      ]
+    }
+  }
+}

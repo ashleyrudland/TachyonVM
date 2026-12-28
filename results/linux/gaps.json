@@ -1,0 +1,2178 @@
+{
+  "diagnostic": "Zero writes only. Reporting threshold 100 us. Excluded from official timings.",
+  "statistics_note": "Upper median and nearest-rank p95. With fewer than 20 first samples p95 equals max. Zero denotes a missing report. Incomplete distributions have null estimates.",
+  "cpu_note": "Child CPU seconds include guest execution, boot, timed saves, verification, restore and probes.",
+  "threshold_us": 100,
+  "rate": 0,
+  "requested_rounds": 5,
+  "runs": 9,
+  "checks": 2,
+  "binaries_sha256": {
+    "prior": "b4f7100ecb626a7e0c4626cad7fbbd779372fe190b36b0a0ae996ea69384170b",
+    "candidate": "78787afd9b8b650dd871796d02589016d79d0d0358df0926c60a2426fb4efa43",
+    "BloodVM": "4e977448ddef67aebe19e31d3d6eb7988fe2cd1c0500cc960fad219b50395b0c",
+    "BloodVM prepared": "4e977448ddef67aebe19e31d3d6eb7988fe2cd1c0500cc960fad219b50395b0c",
+    "Firecracker": "2f356bb4eeb6b2a2d7985825f68d88025a15d61b3018143c641c692de9da7c7a"
+  },
+  "process_credentials": {
+    "prior": [
+      {
+        "credentials": {
+          "non_root": true,
+          "effective_capabilities": false
+        },
+        "instances": 10
+      }
+    ],
+    "candidate": [
+      {
+        "credentials": {
+          "non_root": true,
+          "effective_capabilities": false
+        },
+        "instances": 10
+      }
+    ],
+    "BloodVM": [
+      {
+        "credentials": {
+          "non_root": true,
+          "effective_capabilities": false
+        },
+        "instances": 10
+      }
+    ],
+    "BloodVM prepared": [
+      {
+        "credentials": {
+          "non_root": true,
+          "effective_capabilities": false
+        },
+        "instances": 10
+      }
+    ],
+    "Firecracker": [
+      {
+        "credentials": {
+          "non_root": true,
+          "effective_capabilities": false
+        },
+        "instances": 10
+      }
+    ]
+  },
+  "rounds": [
+    {
+      "prior": {
+        "first_gap_ms": 1.11,
+        "gap_ms": [
+          0.227,
+          0.553,
+          0.343,
+          0.218,
+          0.22,
+          0.219,
+          0.356,
+          0.348,
+          0.243
+        ],
+        "first_total_ms": 97.101084,
+        "total_ms": [
+          67.767705,
+          65.904267,
+          71.234099,
+          65.323613,
+          63.205598,
+          65.221548,
+          67.464417,
+          80.96098,
+          77.842179
+        ],
+        "quiet_gap_ms": 0.109,
+        "allocated_bytes": 177594368,
+        "changed_4k_pages": [
+          40,
+          31
+        ],
+        "restore_mode": "kvm-lazy",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.444,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.144371,
+            "elapsed_ms": 25.351072,
+            "gaps_ms": [
+              25.483,
+              0.1,
+              0.101,
+              0.102,
+              0.229,
+              0.101,
+              0.106,
+              0.102,
+              0.109,
+              0.102,
+              0.108,
+              0.105
+            ],
+            "matched_ms": 25.483
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.150641,
+            "elapsed_ms": 55.281846,
+            "gaps_ms": [
+              55.444,
+              0.111,
+              0.102,
+              0.105,
+              0.11,
+              0.101,
+              0.13,
+              0.103,
+              0.266,
+              0.105,
+              0.102,
+              0.104,
+              0.14,
+              0.207,
+              0.106,
+              0.11,
+              0.101,
+              0.157,
+              0.166,
+              0.108,
+              0.102,
+              0.249,
+              0.101
+            ],
+            "matched_ms": 55.444
+          }
+        ],
+        "probe_attempts_ms": [
+          25.483,
+          55.444
+        ],
+        "cpu_user_s": 5.498039000000002,
+        "cpu_system_s": 2.8092429999999986,
+        "cpu_s": 8.307282
+      },
+      "candidate": {
+        "first_gap_ms": 0.538,
+        "gap_ms": [
+          0.331,
+          0.197,
+          0.515,
+          0.224,
+          0.358,
+          0.267,
+          0.246,
+          0.192,
+          0.212
+        ],
+        "first_total_ms": 54.830258,
+        "total_ms": [
+          62.074987,
+          61.402927,
+          65.905889,
+          64.343498,
+          67.126443,
+          64.397194,
+          69.270124,
+          75.091112,
+          72.964038
+        ],
+        "quiet_gap_ms": 0.208,
+        "allocated_bytes": 178249728,
+        "changed_4k_pages": [
+          30,
+          40
+        ],
+        "restore_mode": "kvm-lazy",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.411,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.143094,
+            "elapsed_ms": 25.30544,
+            "gaps_ms": [
+              25.41,
+              0.1,
+              0.203,
+              0.113,
+              0.123,
+              0.101,
+              0.112,
+              0.104,
+              0.119
+            ],
+            "matched_ms": 25.41
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.132721,
+            "elapsed_ms": 55.297522,
+            "gaps_ms": [
+              55.411,
+              0.1,
+              0.147,
+              0.112,
+              0.1,
+              0.196
+            ],
+            "matched_ms": 55.411
+          }
+        ],
+        "probe_attempts_ms": [
+          25.41,
+          55.411
+        ],
+        "cpu_user_s": 5.199675999999997,
+        "cpu_system_s": 1.9218660000000014,
+        "cpu_s": 7.121541999999998
+      },
+      "BloodVM": {
+        "first_gap_ms": 122.218,
+        "gap_ms": [
+          117.081,
+          111.955,
+          112.631,
+          110.798,
+          113.294,
+          110.675,
+          110.769,
+          116.624,
+          112.404
+        ],
+        "first_total_ms": 111.480183,
+        "total_ms": [
+          136.242696,
+          132.876557,
+          132.979819,
+          131.287633,
+          133.55013,
+          131.102373,
+          130.486767,
+          134.605713,
+          134.064489
+        ],
+        "quiet_gap_ms": 0.187,
+        "allocated_bytes": 245137408,
+        "changed_4k_pages": [],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.694,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.159954,
+            "elapsed_ms": 25.838356,
+            "gaps_ms": [
+              25.671,
+              0.506,
+              0.194,
+              0.112,
+              0.176,
+              0.7
+            ],
+            "matched_ms": 25.671
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.16296,
+            "elapsed_ms": 55.80021,
+            "gaps_ms": [
+              55.694,
+              0.108,
+              0.143,
+              0.116
+            ],
+            "matched_ms": 55.694
+          }
+        ],
+        "probe_attempts_ms": [
+          25.671,
+          55.694
+        ],
+        "cpu_user_s": 3.882590999999998,
+        "cpu_system_s": 1.386537999999998,
+        "cpu_s": 5.269128999999996
+      },
+      "BloodVM prepared": {
+        "first_gap_ms": 15.713,
+        "gap_ms": [
+          2.818,
+          1.144,
+          1.01,
+          0.995,
+          0.92,
+          1.0,
+          1.007,
+          0.929,
+          1.38
+        ],
+        "first_total_ms": 136.366174,
+        "total_ms": [
+          142.808649,
+          150.524826,
+          144.444719,
+          134.294739,
+          132.213349,
+          137.166133,
+          138.512761,
+          139.683226,
+          136.894979
+        ],
+        "quiet_gap_ms": 0.508,
+        "allocated_bytes": 245170176,
+        "changed_4k_pages": [
+          27,
+          52
+        ],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.749,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.155034,
+            "elapsed_ms": 26.183877,
+            "gaps_ms": [
+              26.094,
+              0.104,
+              0.14,
+              0.162,
+              0.109,
+              0.118,
+              0.373,
+              0.115,
+              0.191,
+              0.216
+            ],
+            "matched_ms": 26.094
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.152143,
+            "elapsed_ms": 56.061246,
+            "gaps_ms": [
+              55.749,
+              0.181
+            ],
+            "matched_ms": 55.749
+          }
+        ],
+        "probe_attempts_ms": [
+          26.094,
+          55.749
+        ],
+        "cpu_user_s": 5.460268000000006,
+        "cpu_system_s": 2.2159440000000004,
+        "cpu_s": 7.676212000000007
+      },
+      "Firecracker": {
+        "first_gap_ms": 323.427,
+        "gap_ms": [
+          213.047,
+          215.877,
+          210.634,
+          214.723,
+          209.626,
+          223.415,
+          207.689,
+          203.276,
+          205.618
+        ],
+        "first_total_ms": 314.847811,
+        "total_ms": [
+          273.241869,
+          261.991215,
+          255.68295,
+          260.386152,
+          252.91833,
+          266.048638,
+          249.979374,
+          247.74047,
+          248.122128
+        ],
+        "quiet_gap_ms": 0.775,
+        "allocated_bytes": 536870912,
+        "changed_4k_pages": [],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.857,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.160242,
+            "elapsed_ms": 26.218213,
+            "gaps_ms": [
+              26.316,
+              0.106
+            ],
+            "matched_ms": 26.316
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.131559,
+            "elapsed_ms": 56.01176,
+            "gaps_ms": [
+              55.857,
+              0.125,
+              0.106,
+              0.116,
+              0.104,
+              0.176,
+              0.155,
+              0.307,
+              0.293
+            ],
+            "matched_ms": 55.857
+          }
+        ],
+        "probe_attempts_ms": [
+          26.316,
+          55.857
+        ],
+        "cpu_user_s": 4.014550999999997,
+        "cpu_system_s": 2.553058,
+        "cpu_s": 6.567608999999997
+      }
+    },
+    {
+      "candidate": {
+        "first_gap_ms": 0.39,
+        "gap_ms": [
+          0.237,
+          0.322,
+          0.284,
+          0.277,
+          0.339,
+          0.214,
+          0.282,
+          0.207,
+          0.21
+        ],
+        "first_total_ms": 45.994549,
+        "total_ms": [
+          62.742045,
+          64.297734,
+          64.062718,
+          64.100274,
+          61.136687,
+          61.148078,
+          66.983311,
+          68.195591,
+          63.008054
+        ],
+        "quiet_gap_ms": 0.268,
+        "allocated_bytes": 178704384,
+        "changed_4k_pages": [
+          30,
+          31
+        ],
+        "restore_mode": "kvm-lazy",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.404,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.144084,
+            "elapsed_ms": 25.328684,
+            "gaps_ms": [
+              25.428,
+              0.438,
+              0.104,
+              0.103,
+              0.108,
+              0.1,
+              0.118,
+              0.101
+            ],
+            "matched_ms": 25.428
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.134091,
+            "elapsed_ms": 55.303891,
+            "gaps_ms": [
+              0.101,
+              0.104,
+              0.104,
+              0.115,
+              0.101,
+              0.154,
+              0.104,
+              0.101,
+              0.265,
+              0.103,
+              0.143,
+              0.1
+            ],
+            "matched_ms": null
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.133734,
+            "elapsed_ms": 55.336805,
+            "gaps_ms": [
+              55.404,
+              0.102,
+              0.107,
+              0.175
+            ],
+            "matched_ms": 55.404
+          }
+        ],
+        "probe_attempts_ms": [
+          25.428,
+          0,
+          55.404
+        ],
+        "cpu_user_s": 5.483590999999997,
+        "cpu_system_s": 1.784516,
+        "cpu_s": 7.268106999999997
+      },
+      "BloodVM": {
+        "first_gap_ms": 123.939,
+        "gap_ms": [
+          113.304,
+          114.806,
+          112.783,
+          109.603,
+          112.11,
+          115.322,
+          113.454,
+          112.199,
+          117.505
+        ],
+        "first_total_ms": 113.27649,
+        "total_ms": [
+          148.835546,
+          135.119641,
+          132.770488,
+          129.886033,
+          130.69376,
+          135.018866,
+          133.749548,
+          132.180521,
+          137.419848
+        ],
+        "quiet_gap_ms": 0.301,
+        "allocated_bytes": 245223424,
+        "changed_4k_pages": [],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.66,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.202761,
+            "elapsed_ms": 25.965078,
+            "gaps_ms": [
+              26.221,
+              0.128,
+              0.148,
+              0.149,
+              0.366,
+              0.238,
+              0.148,
+              0.116,
+              0.101,
+              0.75,
+              0.215,
+              0.186,
+              0.244
+            ],
+            "matched_ms": 26.221
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.139631,
+            "elapsed_ms": 55.815021,
+            "gaps_ms": [
+              55.66,
+              0.107,
+              0.123,
+              0.146,
+              0.104,
+              0.248,
+              0.1,
+              0.148,
+              0.107,
+              0.1,
+              0.1
+            ],
+            "matched_ms": 55.66
+          }
+        ],
+        "probe_attempts_ms": [
+          26.221,
+          55.66
+        ],
+        "cpu_user_s": 3.8882230000000035,
+        "cpu_system_s": 1.4313020000000023,
+        "cpu_s": 5.319525000000006
+      },
+      "BloodVM prepared": {
+        "first_gap_ms": 12.24,
+        "gap_ms": [
+          1.079,
+          1.011,
+          2.789,
+          1.0,
+          1.019,
+          0.98,
+          2.577,
+          0.957,
+          3.024
+        ],
+        "first_total_ms": 122.071366,
+        "total_ms": [
+          132.191657,
+          132.233574,
+          132.801621,
+          130.443842,
+          131.564605,
+          132.700056,
+          130.139795,
+          133.885689,
+          132.640907
+        ],
+        "quiet_gap_ms": 0.21,
+        "allocated_bytes": 245149696,
+        "changed_4k_pages": [
+          27,
+          32
+        ],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.627,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.153403,
+            "elapsed_ms": 25.906997,
+            "gaps_ms": [
+              25.733,
+              0.408,
+              0.127,
+              0.1,
+              0.146
+            ],
+            "matched_ms": 25.733
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.152283,
+            "elapsed_ms": 55.677235,
+            "gaps_ms": [
+              55.627,
+              0.143,
+              0.126,
+              0.17
+            ],
+            "matched_ms": 55.627
+          }
+        ],
+        "probe_attempts_ms": [
+          25.733,
+          55.627
+        ],
+        "cpu_user_s": 5.292986000000006,
+        "cpu_system_s": 1.9368559999999988,
+        "cpu_s": 7.229842000000005
+      },
+      "Firecracker": {
+        "first_gap_ms": 330.921,
+        "gap_ms": [
+          237.888,
+          218.727,
+          213.384,
+          207.923,
+          208.533,
+          206.471,
+          211.36,
+          219.137,
+          203.98
+        ],
+        "first_total_ms": 320.307615,
+        "total_ms": [
+          330.273545,
+          270.967866,
+          260.075746,
+          253.979795,
+          252.720672,
+          250.059795,
+          256.237521,
+          265.791713,
+          249.237635
+        ],
+        "quiet_gap_ms": 0.104,
+        "allocated_bytes": 536870912,
+        "changed_4k_pages": [],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 56.046,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.106172,
+            "elapsed_ms": 26.054132,
+            "gaps_ms": [
+              25.744,
+              0.302,
+              0.139
+            ],
+            "matched_ms": 25.744
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.215409,
+            "elapsed_ms": 56.4638,
+            "gaps_ms": [
+              56.046,
+              0.179,
+              0.206
+            ],
+            "matched_ms": 56.046
+          }
+        ],
+        "probe_attempts_ms": [
+          25.744,
+          56.046
+        ],
+        "cpu_user_s": 4.065675999999996,
+        "cpu_system_s": 2.599826,
+        "cpu_s": 6.6655019999999965
+      },
+      "prior": {
+        "first_gap_ms": 0.381,
+        "gap_ms": [
+          0.276,
+          0.313,
+          0.361,
+          0.247,
+          0.588,
+          0.277,
+          0.291,
+          0.227,
+          0.323
+        ],
+        "first_total_ms": 49.004373,
+        "total_ms": [
+          64.412079,
+          64.47469,
+          63.480067,
+          67.276092,
+          69.951542,
+          65.592077,
+          61.954461,
+          64.235142,
+          68.186293
+        ],
+        "quiet_gap_ms": 0.18,
+        "allocated_bytes": 178397184,
+        "changed_4k_pages": [
+          30,
+          30
+        ],
+        "restore_mode": "kvm-lazy",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.352,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.122969,
+            "elapsed_ms": 25.29644,
+            "gaps_ms": [
+              25.406,
+              0.1,
+              0.157,
+              0.103,
+              0.177,
+              0.172,
+              0.102,
+              0.1,
+              0.102,
+              0.101,
+              0.152,
+              0.125
+            ],
+            "matched_ms": 25.406
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.095173,
+            "elapsed_ms": 55.245397,
+            "gaps_ms": [
+              55.352,
+              0.104,
+              0.102,
+              0.17,
+              0.101,
+              0.108,
+              0.1,
+              0.103,
+              0.117,
+              0.104,
+              0.146,
+              0.102,
+              0.184,
+              0.1
+            ],
+            "matched_ms": 55.352
+          }
+        ],
+        "probe_attempts_ms": [
+          25.406,
+          55.352
+        ],
+        "cpu_user_s": 5.1613359999999915,
+        "cpu_system_s": 1.8729030000000009,
+        "cpu_s": 7.034238999999992
+      }
+    },
+    {
+      "BloodVM": {
+        "first_gap_ms": 119.956,
+        "gap_ms": [
+          108.345,
+          107.348,
+          108.44,
+          111.985,
+          108.322,
+          108.63,
+          109.255,
+          107.88,
+          109.651
+        ],
+        "first_total_ms": 109.208633,
+        "total_ms": [
+          147.504054,
+          143.23384,
+          129.004522,
+          131.868185,
+          128.930271,
+          127.991194,
+          129.164154,
+          127.817235,
+          138.804803
+        ],
+        "quiet_gap_ms": 0.188,
+        "allocated_bytes": 245211136,
+        "changed_4k_pages": [],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.67,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.162384,
+            "elapsed_ms": 25.863101,
+            "gaps_ms": [
+              25.75,
+              0.449,
+              0.664
+            ],
+            "matched_ms": 25.75
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.155105,
+            "elapsed_ms": 55.746597,
+            "gaps_ms": [
+              55.67,
+              0.24,
+              0.106,
+              0.168
+            ],
+            "matched_ms": 55.67
+          }
+        ],
+        "probe_attempts_ms": [
+          25.75,
+          55.67
+        ],
+        "cpu_user_s": 3.915823000000003,
+        "cpu_system_s": 1.341586999999997,
+        "cpu_s": 5.25741
+      },
+      "BloodVM prepared": {
+        "first_gap_ms": 12.534,
+        "gap_ms": [
+          1.03,
+          1.084,
+          1.038,
+          2.958,
+          1.008,
+          1.651,
+          1.083,
+          1.066,
+          0.97
+        ],
+        "first_total_ms": 121.695245,
+        "total_ms": [
+          128.206157,
+          129.570787,
+          134.387813,
+          130.738677,
+          128.664888,
+          129.902481,
+          129.578664,
+          132.306631,
+          131.20735
+        ],
+        "quiet_gap_ms": 0.222,
+        "allocated_bytes": 245161984,
+        "changed_4k_pages": [
+          30,
+          34
+        ],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.625,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.161867,
+            "elapsed_ms": 25.76249,
+            "gaps_ms": [
+              25.649,
+              0.437,
+              0.114,
+              0.105
+            ],
+            "matched_ms": 25.649
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.158914,
+            "elapsed_ms": 55.700015,
+            "gaps_ms": [
+              55.625,
+              0.105,
+              0.335,
+              0.128,
+              0.122,
+              0.177
+            ],
+            "matched_ms": 55.625
+          }
+        ],
+        "probe_attempts_ms": [
+          25.649,
+          55.625
+        ],
+        "cpu_user_s": 5.238600000000005,
+        "cpu_system_s": 1.943722000000001,
+        "cpu_s": 7.182322000000006
+      },
+      "Firecracker": {
+        "first_gap_ms": 312.017,
+        "gap_ms": [
+          201.866,
+          203.649,
+          204.118,
+          201.922,
+          200.024,
+          204.158,
+          203.648,
+          203.389,
+          201.214
+        ],
+        "first_total_ms": 301.335656,
+        "total_ms": [
+          246.121928,
+          246.581554,
+          247.904242,
+          243.083289,
+          241.197931,
+          245.968772,
+          245.850853,
+          244.632691,
+          244.615404
+        ],
+        "quiet_gap_ms": 0.236,
+        "allocated_bytes": 536870912,
+        "changed_4k_pages": [],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.819,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.154546,
+            "elapsed_ms": 26.116947,
+            "gaps_ms": [
+              26.234,
+              0.424,
+              0.862,
+              0.193,
+              0.152
+            ],
+            "matched_ms": 26.234
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.15294,
+            "elapsed_ms": 56.094392,
+            "gaps_ms": [
+              55.819,
+              0.101
+            ],
+            "matched_ms": 55.819
+          }
+        ],
+        "probe_attempts_ms": [
+          26.234,
+          55.819
+        ],
+        "cpu_user_s": 4.027298000000002,
+        "cpu_system_s": 2.4436940000000007,
+        "cpu_s": 6.4709920000000025
+      },
+      "prior": {
+        "first_gap_ms": 0.559,
+        "gap_ms": [
+          0.306,
+          0.246,
+          0.34,
+          0.275,
+          0.294,
+          0.248,
+          0.236,
+          0.219,
+          0.474
+        ],
+        "first_total_ms": 50.343762,
+        "total_ms": [
+          66.911506,
+          60.932832,
+          63.460008,
+          64.288265,
+          64.988859,
+          65.974207,
+          65.194791,
+          62.667416,
+          63.25635
+        ],
+        "quiet_gap_ms": 0.159,
+        "allocated_bytes": 178020352,
+        "changed_4k_pages": [
+          29,
+          35
+        ],
+        "restore_mode": "kvm-lazy",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.39,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.149659,
+            "elapsed_ms": 25.40244,
+            "gaps_ms": [
+              25.552,
+              0.102,
+              0.137,
+              0.101,
+              0.11,
+              0.104,
+              0.1,
+              0.102
+            ],
+            "matched_ms": 25.552
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.138287,
+            "elapsed_ms": 55.296157,
+            "gaps_ms": [
+              55.39,
+              0.1,
+              0.1,
+              0.117,
+              0.101,
+              0.146,
+              0.101,
+              0.104
+            ],
+            "matched_ms": 55.39
+          }
+        ],
+        "probe_attempts_ms": [
+          25.552,
+          55.39
+        ],
+        "cpu_user_s": 5.119108999999995,
+        "cpu_system_s": 2.1509029999999996,
+        "cpu_s": 7.270011999999994
+      },
+      "candidate": {
+        "first_gap_ms": 0.744,
+        "gap_ms": [
+          0.268,
+          0.24,
+          0.448,
+          0.315,
+          0.223,
+          0.247,
+          0.189,
+          0.233,
+          0.223
+        ],
+        "first_total_ms": 49.940875,
+        "total_ms": [
+          64.982826,
+          72.225218,
+          64.888835,
+          61.676934,
+          68.034295,
+          66.320163,
+          63.427372,
+          61.434135,
+          66.131587
+        ],
+        "quiet_gap_ms": 0.16,
+        "allocated_bytes": 178921472,
+        "changed_4k_pages": [
+          34,
+          38
+        ],
+        "restore_mode": "kvm-lazy",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.388,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.122744,
+            "elapsed_ms": 25.30081,
+            "gaps_ms": [
+              25.393,
+              0.113,
+              0.112,
+              0.118,
+              0.114,
+              0.127,
+              0.11,
+              0.112,
+              0.106,
+              0.121,
+              0.105,
+              0.102,
+              0.103,
+              0.104
+            ],
+            "matched_ms": 25.393
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.136586,
+            "elapsed_ms": 55.276934,
+            "gaps_ms": [
+              55.388,
+              0.107,
+              0.125,
+              0.114,
+              0.108,
+              0.117,
+              0.212,
+              0.12,
+              0.119,
+              0.116,
+              0.109,
+              0.113,
+              0.128,
+              0.127,
+              0.115,
+              0.107,
+              0.12,
+              0.1,
+              0.119,
+              0.111,
+              0.108,
+              0.103,
+              0.115,
+              0.112,
+              0.108,
+              0.102,
+              0.12,
+              0.125,
+              0.11,
+              0.104,
+              0.118,
+              0.107,
+              0.103,
+              0.118,
+              0.11,
+              0.103,
+              0.114,
+              0.111,
+              0.108,
+              0.116,
+              0.149,
+              0.113,
+              0.12,
+              0.109,
+              0.117,
+              0.149,
+              0.118,
+              0.11,
+              0.11,
+              0.119
+            ],
+            "matched_ms": 55.388
+          }
+        ],
+        "probe_attempts_ms": [
+          25.393,
+          55.388
+        ],
+        "cpu_user_s": 5.208839999999995,
+        "cpu_system_s": 1.895622000000003,
+        "cpu_s": 7.104461999999998
+      }
+    },
+    {
+      "BloodVM prepared": {
+        "first_gap_ms": 11.401,
+        "gap_ms": [
+          1.02,
+          1.036,
+          2.825,
+          1.434,
+          1.045,
+          1.114,
+          0.983,
+          0.98,
+          3.493
+        ],
+        "first_total_ms": 122.601015,
+        "total_ms": [
+          137.39006,
+          137.269926,
+          140.205766,
+          133.725049,
+          132.211646,
+          138.508982,
+          136.68282,
+          136.948319,
+          140.95245
+        ],
+        "quiet_gap_ms": 0.185,
+        "allocated_bytes": 245202944,
+        "changed_4k_pages": [
+          29,
+          35
+        ],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.773,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.135705,
+            "elapsed_ms": 25.736715,
+            "gaps_ms": [
+              26.011,
+              0.141
+            ],
+            "matched_ms": 26.011
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.15934,
+            "elapsed_ms": 55.871139,
+            "gaps_ms": [
+              55.773,
+              0.179
+            ],
+            "matched_ms": 55.773
+          }
+        ],
+        "probe_attempts_ms": [
+          26.011,
+          55.773
+        ],
+        "cpu_user_s": 5.303752000000003,
+        "cpu_system_s": 1.9657699999999991,
+        "cpu_s": 7.269522000000002
+      },
+      "Firecracker": {
+        "first_gap_ms": 315.529,
+        "gap_ms": [
+          204.019,
+          205.725,
+          207.832,
+          207.055,
+          208.963,
+          206.535,
+          204.966,
+          206.315,
+          204.103
+        ],
+        "first_total_ms": 301.965734,
+        "total_ms": [
+          270.599054,
+          248.614264,
+          253.785957,
+          250.897172,
+          252.099286,
+          249.363904,
+          252.541102,
+          251.352661,
+          246.528689
+        ],
+        "quiet_gap_ms": 0.327,
+        "allocated_bytes": 536870912,
+        "changed_4k_pages": [],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 56.027,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.153383,
+            "elapsed_ms": 26.391634,
+            "gaps_ms": [
+              26.329,
+              0.103,
+              0.143,
+              0.103,
+              0.113,
+              0.123,
+              0.113
+            ],
+            "matched_ms": 26.329
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.175436,
+            "elapsed_ms": 56.456312,
+            "gaps_ms": [
+              56.027,
+              0.129,
+              0.118,
+              0.115,
+              0.111,
+              0.122,
+              0.121,
+              0.217,
+              0.156,
+              0.129
+            ],
+            "matched_ms": 56.027
+          }
+        ],
+        "probe_attempts_ms": [
+          26.329,
+          56.027
+        ],
+        "cpu_user_s": 4.045167000000006,
+        "cpu_system_s": 2.4937869999999975,
+        "cpu_s": 6.538954000000004
+      },
+      "prior": {
+        "first_gap_ms": 0.482,
+        "gap_ms": [
+          0.435,
+          0.216,
+          0.291,
+          0.349,
+          0.237,
+          0.226,
+          0.284,
+          0.308,
+          0.309
+        ],
+        "first_total_ms": 47.793602,
+        "total_ms": [
+          76.94565,
+          61.365192,
+          64.408496,
+          65.650809,
+          65.33398,
+          62.75927,
+          64.53053,
+          63.361031,
+          63.470212
+        ],
+        "quiet_gap_ms": 0.105,
+        "allocated_bytes": 178409472,
+        "changed_4k_pages": [
+          35,
+          35
+        ],
+        "restore_mode": "kvm-lazy",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.438,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.131192,
+            "elapsed_ms": 25.298032,
+            "gaps_ms": [
+              25.41,
+              0.117,
+              0.124,
+              0.123,
+              0.1,
+              0.105,
+              0.122,
+              0.1,
+              0.116,
+              0.118,
+              0.113,
+              0.11,
+              0.11,
+              0.112,
+              0.111,
+              0.123,
+              0.112,
+              0.132,
+              0.128,
+              0.101
+            ],
+            "matched_ms": 25.41
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.134587,
+            "elapsed_ms": 55.358322,
+            "gaps_ms": [
+              55.438,
+              0.128,
+              0.117,
+              0.116,
+              0.127,
+              0.117,
+              0.116,
+              0.123,
+              0.121,
+              0.198,
+              0.13,
+              0.119,
+              0.132,
+              0.102,
+              0.179,
+              0.128,
+              0.141,
+              0.136
+            ],
+            "matched_ms": 55.438
+          }
+        ],
+        "probe_attempts_ms": [
+          25.41,
+          55.438
+        ],
+        "cpu_user_s": 5.141358999999994,
+        "cpu_system_s": 1.8248010000000008,
+        "cpu_s": 6.966159999999995
+      },
+      "candidate": {
+        "first_gap_ms": 0.535,
+        "gap_ms": [
+          0.33,
+          0.178,
+          0.451,
+          0.369,
+          0.348,
+          0.443,
+          0.236,
+          0.284,
+          0.244
+        ],
+        "first_total_ms": 50.88009,
+        "total_ms": [
+          72.392042,
+          70.016917,
+          71.987927,
+          73.006976,
+          70.082659,
+          70.432526,
+          67.178424,
+          80.251524,
+          66.280604
+        ],
+        "quiet_gap_ms": 0.183,
+        "allocated_bytes": 178462720,
+        "changed_4k_pages": [
+          30,
+          35
+        ],
+        "restore_mode": "kvm-lazy",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.392,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.115812,
+            "elapsed_ms": 25.258484,
+            "gaps_ms": [
+              25.373,
+              0.107,
+              0.16,
+              0.105,
+              0.1,
+              0.1,
+              0.102,
+              0.105,
+              0.112,
+              0.106,
+              0.103,
+              0.251,
+              0.1,
+              0.1
+            ],
+            "matched_ms": 25.373
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.127162,
+            "elapsed_ms": 55.306095,
+            "gaps_ms": [
+              55.392,
+              0.1,
+              0.101,
+              0.105,
+              0.201,
+              0.146
+            ],
+            "matched_ms": 55.392
+          }
+        ],
+        "probe_attempts_ms": [
+          25.373,
+          55.392
+        ],
+        "cpu_user_s": 5.214070000000007,
+        "cpu_system_s": 1.9908730000000006,
+        "cpu_s": 7.204943000000007
+      },
+      "BloodVM": {
+        "first_gap_ms": 121.33,
+        "gap_ms": [
+          109.198,
+          110.134,
+          109.285,
+          113.553,
+          109.347,
+          111.615,
+          110.943,
+          112.593,
+          115.118
+        ],
+        "first_total_ms": 110.700047,
+        "total_ms": [
+          137.817228,
+          128.797289,
+          129.522992,
+          134.427725,
+          129.754376,
+          131.567471,
+          133.80716,
+          130.732818,
+          135.560238
+        ],
+        "quiet_gap_ms": 0.439,
+        "allocated_bytes": 245211136,
+        "changed_4k_pages": [],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.644,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.15732,
+            "elapsed_ms": 25.838392,
+            "gaps_ms": [
+              26.232,
+              0.596
+            ],
+            "matched_ms": 26.232
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.158093,
+            "elapsed_ms": 55.67114,
+            "gaps_ms": [
+              55.644,
+              0.246,
+              0.237,
+              0.118,
+              0.107,
+              0.121,
+              0.156
+            ],
+            "matched_ms": 55.644
+          }
+        ],
+        "probe_attempts_ms": [
+          26.232,
+          55.644
+        ],
+        "cpu_user_s": 3.903043999999994,
+        "cpu_system_s": 1.4065749999999966,
+        "cpu_s": 5.309618999999991
+      }
+    },
+    {
+      "Firecracker": {
+        "first_gap_ms": 314.251,
+        "gap_ms": [
+          206.623,
+          205.596,
+          206.373,
+          205.313,
+          209.569,
+          207.44,
+          205.344,
+          204.242,
+          207.026
+        ],
+        "first_total_ms": 305.460995,
+        "total_ms": [
+          254.17661,
+          253.282257,
+          253.573654,
+          253.568447,
+          258.840622,
+          255.84806,
+          252.87261,
+          250.601363,
+          252.464669
+        ],
+        "quiet_gap_ms": 0.25,
+        "allocated_bytes": 536870912,
+        "changed_4k_pages": [],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.738,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.146255,
+            "elapsed_ms": 26.01237,
+            "gaps_ms": [
+              25.715,
+              0.118,
+              0.101
+            ],
+            "matched_ms": 25.715
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.162357,
+            "elapsed_ms": 55.935874,
+            "gaps_ms": [
+              55.738,
+              0.11
+            ],
+            "matched_ms": 55.738
+          }
+        ],
+        "probe_attempts_ms": [
+          25.715,
+          55.738
+        ],
+        "cpu_user_s": 4.071289000000007,
+        "cpu_system_s": 2.4632720000000035,
+        "cpu_s": 6.534561000000011
+      },
+      "prior": {
+        "first_gap_ms": 0.499,
+        "gap_ms": [
+          0.17,
+          0.177,
+          0.333,
+          0.353,
+          0.216,
+          0.245,
+          0.204,
+          0.197,
+          0.387
+        ],
+        "first_total_ms": 48.8462,
+        "total_ms": [
+          73.501425,
+          77.124463,
+          81.198086,
+          83.734787,
+          83.4617,
+          80.830211,
+          80.619836,
+          60.622291,
+          62.381478
+        ],
+        "quiet_gap_ms": 0.0,
+        "allocated_bytes": 178409472,
+        "changed_4k_pages": [
+          31,
+          35
+        ],
+        "restore_mode": "kvm-lazy",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.442,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.149475,
+            "elapsed_ms": 25.332505,
+            "gaps_ms": [
+              25.445,
+              0.102,
+              0.124,
+              0.101,
+              0.112,
+              0.102,
+              0.103,
+              0.106,
+              0.1,
+              0.102,
+              0.104,
+              0.103,
+              0.155,
+              0.108,
+              0.106,
+              0.12,
+              0.1
+            ],
+            "matched_ms": 25.445
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.137264,
+            "elapsed_ms": 55.332336,
+            "gaps_ms": [
+              55.442,
+              0.116,
+              0.102,
+              0.203,
+              0.104,
+              0.101,
+              0.102,
+              0.108,
+              0.106,
+              0.1,
+              0.102,
+              0.125,
+              0.142,
+              0.103,
+              0.103,
+              0.12
+            ],
+            "matched_ms": 55.442
+          }
+        ],
+        "probe_attempts_ms": [
+          25.445,
+          55.442
+        ],
+        "cpu_user_s": 5.217832999999999,
+        "cpu_system_s": 1.8989779999999996,
+        "cpu_s": 7.116810999999998
+      },
+      "candidate": {
+        "first_gap_ms": 0.505,
+        "gap_ms": [
+          0.383,
+          0.297,
+          0.534,
+          0.306,
+          0.35,
+          0.297,
+          0.254,
+          0.274,
+          0.341
+        ],
+        "first_total_ms": 51.630848,
+        "total_ms": [
+          61.576684,
+          68.92561,
+          66.785591,
+          66.97515,
+          68.652925,
+          71.727968,
+          68.381926,
+          76.927243,
+          77.113676
+        ],
+        "quiet_gap_ms": 0.231,
+        "allocated_bytes": 178884608,
+        "changed_4k_pages": [
+          31,
+          34
+        ],
+        "restore_mode": "kvm-lazy",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.44,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.144571,
+            "elapsed_ms": 25.423635,
+            "gaps_ms": [
+              25.454,
+              0.27,
+              0.131,
+              0.339,
+              0.274,
+              0.105,
+              0.102,
+              0.106,
+              0.114,
+              0.235,
+              0.389,
+              0.15,
+              0.172,
+              0.119,
+              0.111,
+              0.1,
+              0.139,
+              0.122,
+              0.107,
+              0.101,
+              0.104,
+              0.115,
+              0.101,
+              0.101,
+              0.104,
+              0.109,
+              0.104
+            ],
+            "matched_ms": 25.454
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.124162,
+            "elapsed_ms": 55.301292,
+            "gaps_ms": [
+              55.44,
+              0.1,
+              0.104,
+              0.109,
+              0.1,
+              0.103,
+              0.267,
+              0.102,
+              0.103,
+              0.101,
+              0.137,
+              0.103,
+              0.114,
+              0.196,
+              0.108,
+              0.102,
+              0.154
+            ],
+            "matched_ms": 55.44
+          }
+        ],
+        "probe_attempts_ms": [
+          25.454,
+          55.44
+        ],
+        "cpu_user_s": 5.166169999999994,
+        "cpu_system_s": 2.0007439999999974,
+        "cpu_s": 7.166913999999991
+      },
+      "BloodVM": {
+        "first_gap_ms": 119.907,
+        "gap_ms": [
+          0.205,
+          112.438,
+          110.435,
+          113.752,
+          114.27,
+          113.775,
+          113.194,
+          115.575,
+          112.044
+        ],
+        "first_total_ms": 110.41248,
+        "total_ms": [
+          135.116009,
+          133.34812,
+          131.838885,
+          135.336641,
+          135.782952,
+          134.877413,
+          135.017531,
+          138.197538,
+          134.115091
+        ],
+        "quiet_gap_ms": 0.322,
+        "allocated_bytes": 245211136,
+        "changed_4k_pages": [],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.629,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.151367,
+            "elapsed_ms": 25.700937,
+            "gaps_ms": [
+              26.095,
+              0.73,
+              0.152,
+              0.111
+            ],
+            "matched_ms": 26.095
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.140766,
+            "elapsed_ms": 55.665027,
+            "gaps_ms": [
+              55.629,
+              0.165,
+              0.105,
+              0.151,
+              0.107,
+              0.147,
+              0.111,
+              0.239,
+              0.111
+            ],
+            "matched_ms": 55.629
+          }
+        ],
+        "probe_attempts_ms": [
+          26.095,
+          55.629
+        ],
+        "cpu_user_s": 3.8823759999999936,
+        "cpu_system_s": 1.4125980000000027,
+        "cpu_s": 5.294973999999996
+      },
+      "BloodVM prepared": {
+        "first_gap_ms": 13.162,
+        "gap_ms": [
+          1.163,
+          1.143,
+          0.998,
+          1.105,
+          1.079,
+          1.752,
+          1.192,
+          1.123,
+          1.797
+        ],
+        "first_total_ms": 123.563221,
+        "total_ms": [
+          153.790977,
+          142.005385,
+          133.424595,
+          134.325008,
+          141.679677,
+          142.268501,
+          168.085894,
+          162.923245,
+          141.843626
+        ],
+        "quiet_gap_ms": 0.322,
+        "allocated_bytes": 245207040,
+        "changed_4k_pages": [
+          28,
+          30
+        ],
+        "restore_mode": "file",
+        "probe_source": "last_timed_save",
+        "probe_ms": 55.604,
+        "clock_probes": [
+          {
+            "target_ms": 25,
+            "held_ms": 25.162968,
+            "elapsed_ms": 25.761524,
+            "gaps_ms": [
+              25.613,
+              0.144
+            ],
+            "matched_ms": 25.613
+          },
+          {
+            "target_ms": 55,
+            "held_ms": 55.148933,
+            "elapsed_ms": 55.699537,
+            "gaps_ms": [
+              55.604,
+              0.109,
+              0.163,
+              0.119,
+              0.154,
+              0.188
+            ],
+            "matched_ms": 55.604
+          }
+        ],
+        "probe_attempts_ms": [
+          25.613,
+          55.604
+        ],
+        "cpu_user_s": 5.41631000000001,
+        "cpu_system_s": 2.0357549999999947,
+        "cpu_s": 7.452065000000005
+      }
+    }
+  ],
+  "orders": [
+    [
+      "prior",
+      "candidate",
+      "BloodVM",
+      "BloodVM prepared",
+      "Firecracker"
+    ],
+    [
+      "candidate",
+      "BloodVM",
+      "BloodVM prepared",
+      "Firecracker",
+      "prior"
+    ],
+    [
+      "BloodVM",
+      "BloodVM prepared",
+      "Firecracker",
+      "prior",
+      "candidate"
+    ],
+    [
+      "BloodVM prepared",
+      "Firecracker",
+      "prior",
+      "candidate",
+      "BloodVM"
+    ],
+    [
+      "Firecracker",
+      "prior",
+      "candidate",
+      "BloodVM",
+      "BloodVM prepared"
+    ]
+  ],
+  "statistics": {
+    "prior": {
+      "worst_observed_ms": 1.11,
+      "missing": 0,
+      "cpu_s": 36.69450399999998,
+      "verified_restores": 5,
+      "first_count": 5,
+      "first_missing": 0,
+      "first_median_ms": 0.499,
+      "first_p95_ms": 1.11,
+      "first_max_ms": 1.11,
+      "repeat_count": 45,
+      "repeat_missing": 0,
+      "repeat_median_ms": 0.277,
+      "repeat_p95_ms": 0.474,
+      "repeat_max_ms": 0.588
+    },
+    "candidate": {
+      "worst_observed_ms": 0.744,
+      "missing": 0,
+      "cpu_s": 35.865967999999995,
+      "verified_restores": 5,
+      "first_count": 5,
+      "first_missing": 0,
+      "first_median_ms": 0.535,
+      "first_p95_ms": 0.744,
+      "first_max_ms": 0.744,
+      "repeat_count": 45,
+      "repeat_missing": 0,
+      "repeat_median_ms": 0.277,
+      "repeat_p95_ms": 0.451,
+      "repeat_max_ms": 0.534
+    },
+    "BloodVM": {
+      "worst_observed_ms": 123.939,
+      "missing": 0,
+      "cpu_s": 26.45065699999999,
+      "verified_restores": 5,
+      "first_count": 5,
+      "first_missing": 0,
+      "first_median_ms": 121.33,
+      "first_p95_ms": 123.939,
+      "first_max_ms": 123.939,
+      "repeat_count": 45,
+      "repeat_missing": 0,
+      "repeat_median_ms": 112.044,
+      "repeat_p95_ms": 116.624,
+      "repeat_max_ms": 117.505
+    },
+    "BloodVM prepared": {
+      "worst_observed_ms": 15.713,
+      "missing": 0,
+      "cpu_s": 36.809963000000025,
+      "verified_restores": 5,
+      "first_count": 5,
+      "first_missing": 0,
+      "first_median_ms": 12.534,
+      "first_p95_ms": 15.713,
+      "first_max_ms": 15.713,
+      "repeat_count": 45,
+      "repeat_missing": 0,
+      "repeat_median_ms": 1.079,
+      "repeat_p95_ms": 2.958,
+      "repeat_max_ms": 3.493
+    },
+    "Firecracker": {
+      "worst_observed_ms": 330.921,
+      "missing": 0,
+      "cpu_s": 32.77761800000001,
+      "verified_restores": 5,
+      "first_count": 5,
+      "first_missing": 0,
+      "first_median_ms": 315.529,
+      "first_p95_ms": 330.921,
+      "first_max_ms": 330.921,
+      "repeat_count": 45,
+      "repeat_missing": 0,
+      "repeat_median_ms": 206.471,
+      "repeat_p95_ms": 219.137,
+      "repeat_max_ms": 237.888
+    }
+  },
+  "live_preparation": {
+    "prior": "background",
+    "candidate": "background"
+  },
+  "hashes": {
+    "Image": "9cb9fd35172f639bbdf0ccde6274e0a13175efb8278117fc5d1b0db1f039afef",
+    "probe.c": "4a0cdb356550c2641e967a0fcff97ff81da2969d097630b03eabc06e3c6ec3b1",
+    "busy.cpio": "f364f3d3915b5c422fed350ab05b67bec204e9a069586ddfd8541991f9b0cac0"
+  },
+  "environment": {
+    "backend": "KVM",
+    "credentials": {
+      "non_root": true,
+      "effective_capabilities": false
+    },
+    "filesystem": "tmpfs",
+    "vcpus": 1,
+    "mib": 512,
+    "boot_args": "console=ttyS0 quiet reboot=k panic=1",
+    "versions": {
+      "bloodvm": "BloodVM v0.1.0 (Firecracker API v1.19.0)",
+      "firecracker": "Firecracker v1.19.0"
+    },
+    "binaries_sha256": {
+      "tachyonvm": "78787afd9b8b650dd871796d02589016d79d0d0358df0926c60a2426fb4efa43",
+      "bloodvm": "4e977448ddef67aebe19e31d3d6eb7988fe2cd1c0500cc960fad219b50395b0c",
+      "firecracker": "2f356bb4eeb6b2a2d7985825f68d88025a15d61b3018143c641c692de9da7c7a"
+    },
+    "assets_sha256": {
+      "Image": "9cb9fd35172f639bbdf0ccde6274e0a13175efb8278117fc5d1b0db1f039afef",
+      "busy.cpio": "f364f3d3915b5c422fed350ab05b67bec204e9a069586ddfd8541991f9b0cac0",
+      "restored.cpio": "49ab8d3fab3de6e3e34e778dc599686bc50ccb05cd46ce7442e2c710851e46cf"
+    },
+    "userfaultfd_access": false,
+    "publication_group": "pacing"
+  },
+  "publication_group": "pacing"
+}

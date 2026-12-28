@@ -1,0 +1,80 @@
+build/linux/test-codec
+Codec passed 2,562 block round trips and malformed-entry checks
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (demand)
+Compared all 512 MiB and CPU bytes (demand)
+Packed words, raw fallback, malformed entries, overwrite, magic and truncation passed
+Compared all 512 MiB and CPU bytes (demand)
+Compared all 512 MiB and CPU bytes (demand)
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (demand)
+Compared all 512 MiB and CPU bytes (demand)
+Bundle round trips, replacement, member validation and corruption checks passed
+Compared all 512 MiB and CPU bytes (eager)
+Immediate finish, sequential growth, repeated join and re-snapshot passed
+Compared all 512 MiB and CPU bytes (demand)
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (demand)
+Mirror seed, packed-to-raw, absent-to-present and raw-to-zero checks passed
+python3 -B -m unittest discover -s linux -p '*_test.py'
+...............................................
+----------------------------------------------------------------------
+Ran 47 tests in 2.723s
+
+OK
+python3 linux/check.py
+KVM_CREATE_VM passed.
+Monitor SHA256 78787afd9b8b650dd871796d02589016d79d0d0358df0926c60a2426fb4efa43
+Generation 0, save 1 passed CPU and RAM checks with 2274 changed pages
+Generation 0, save 2 passed CPU and RAM checks with 2266 changed pages
+Generation 0, save 3 passed CPU and RAM checks with 2208 changed pages
+Generation 1 restored via kvm-lazy
+Generation 1, save 1 passed CPU and RAM checks with 2231 changed pages
+Generation 1, save 2 passed CPU and RAM checks with 2217 changed pages
+Generation 1, save 3 passed CPU and RAM checks with 2210 changed pages
+Generation 2 restored via kvm-lazy
+Pipelined live save and restore-mode query passed
+Immediate verification and final live save at EOF passed
+KVM checkpoint chain passed
+Monitor SHA256 78787afd9b8b650dd871796d02589016d79d0d0358df0926c60a2426fb4efa43
+Generation 0, save 1 passed CPU and RAM checks with 2280 changed pages
+Generation 0, save 2 passed CPU and RAM checks with 2218 changed pages
+Generation 0, save 3 passed CPU and RAM checks with 2195 changed pages
+Generation 1 restored via eager
+Generation 1, save 1 passed CPU and RAM checks with 2269 changed pages
+Generation 1, save 2 passed CPU and RAM checks with 2188 changed pages
+Generation 1, save 3 passed CPU and RAM checks with 2347 changed pages
+Generation 2 restored via eager
+Pipelined live save and restore-mode query passed
+Immediate verification and final live save at EOF passed
+KVM checkpoint chain passed
+Monitor SHA256 78787afd9b8b650dd871796d02589016d79d0d0358df0926c60a2426fb4efa43
+Generation 0, save 1 passed CPU and RAM checks with 2175 changed pages
+Generation 0, save 2 passed CPU and RAM checks with 2226 changed pages
+Generation 0, save 3 passed CPU and RAM checks with 2255 changed pages
+Generation 1 restored via kvm-lazy
+Generation 1, save 1 passed CPU and RAM checks with 2233 changed pages
+Generation 1, save 2 passed CPU and RAM checks with 2241 changed pages
+Generation 1, save 3 passed CPU and RAM checks with 2358 changed pages
+Generation 2 restored via kvm-lazy
+Pipelined live save and restore-mode query passed
+Immediate verification and final live save at EOF passed
+KVM checkpoint chain passed
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Packed words, raw fallback, malformed entries, overwrite, magic and truncation passed
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Bundle round trips, replacement, member validation and corruption checks passed
+Compared all 512 MiB and CPU bytes (eager)
+Immediate finish, sequential growth, repeated join and re-snapshot passed
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (eager)
+Mirror seed, packed-to-raw, absent-to-present and raw-to-zero checks passed
+make: Nothing to be done for 'kvm'.
+78787afd9b8b650dd871796d02589016d79d0d0358df0926c60a2426fb4efa43  build/linux/tachyonvm

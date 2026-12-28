@@ -1,0 +1,29 @@
+.tools/linux/ftlc-x64 -std=c++23 --cache=off -O3 -Ilinux -I/usr/include/x86_64-linux-gnu -I/usr/include linux/kvm.cpp linux/store.cpp linux/main.cpp -o build/linux/tachyonvm
+.tools/linux/ftlc-x64 -std=c++23 --cache=off -O3 -Ilinux -I/usr/include/x86_64-linux-gnu -I/usr/include -Isrc tests/codec.cpp -o build/linux/test-codec
+.tools/linux/ftlc-x64 -std=c++23 --cache=off -O3 -Ilinux -I/usr/include/x86_64-linux-gnu -I/usr/include linux/store.cpp linux/store_test.cpp -o build/linux/test-store
+build/linux/test-codec
+Codec passed 2,562 block round trips and malformed-entry checks
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (demand)
+Compared all 512 MiB and CPU bytes (demand)
+Packed words, raw fallback, malformed entries, overwrite, magic and truncation passed
+Compared all 512 MiB and CPU bytes (demand)
+Compared all 512 MiB and CPU bytes (demand)
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (demand)
+Compared all 512 MiB and CPU bytes (demand)
+Bundle round trips, replacement, member validation and corruption checks passed
+Compared all 512 MiB and CPU bytes (eager)
+Immediate finish, sequential growth, repeated join and re-snapshot passed
+Compared all 512 MiB and CPU bytes (demand)
+Compared all 512 MiB and CPU bytes (eager)
+Compared all 512 MiB and CPU bytes (demand)
+Mirror seed, packed-to-raw, absent-to-present and raw-to-zero checks passed
+python3 -B -m unittest discover -s linux -p '*_test.py'
+...............................................
+----------------------------------------------------------------------
+Ran 47 tests in 2.785s
+
+OK
+python3 linux/check.py
+KVM_CREATE_VM passed.
