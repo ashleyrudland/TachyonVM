@@ -137,8 +137,8 @@ struct Tracker {
         for (auto i = (gpa - RamBase) / Block; i * Block < gpa - RamBase + bytes; ++i)
             used.at(i) = true;
     }
-    static void protect() {
-        require(!hv_vm_protect(RamBase, RamSize, HV_MEMORY_READ | HV_MEMORY_EXEC), "protect failed");
+    static void protect(const Machine& vm) {
+        require(!hv_vm_protect(RamBase, vm.ram_bytes(), HV_MEMORY_READ | HV_MEMORY_EXEC), "protect failed");
     }
 #ifdef TACHYON_API
     Store* decoder = nullptr;
@@ -153,7 +153,7 @@ struct Tracker {
         require(load(&shared.restored), "restore incomplete");
         for (unsigned i = 0; i < Blocks; ++i)
             if (load(shared.phase + i) == Complete) used[i] = true;
-        protect();
+        protect(*restoring);
         restoring->page_fault = nullptr;
         restoring->write_fault = Tracker::fault;
         restoring = nullptr;
@@ -203,7 +203,7 @@ struct Tracker {
         vm.save(cpu);
         std::memcpy(shared.cpu, &cpu, sizeof(cpu));
         concurrent = live;
-        if (live) protect();
+        if (live) protect(vm);
         for (unsigned i = 0; i < Blocks; ++i) shared.phase[i] = used[i] ? Pending : Empty;
     }
 };
@@ -219,8 +219,9 @@ class Monitor {
     const char* file;
 #ifdef TACHYON_API
     const char* kernel;
-    unsigned char serial_input{};
-    bool fifo_full{}, poll_devices{};
+    unsigned char serial_input[sizeof(SerialState::fifo)]{};
+    unsigned serial_size{}, serial_accepted{};
+    bool poll_devices{};
     std::string device_request, device_response;
 #else
     static constexpr const char* kernel = ".assets/Image";
@@ -243,7 +244,7 @@ class Monitor {
             tracker.mark(b.dtb, b.dtb_bytes);
             vm.opaque = &tracker;
             vm.write_fault = Tracker::fault;
-            Tracker::protect();
+            Tracker::protect(vm);
             vm.boot(b.pc, b.dtb);
         } else {
 #ifdef TACHYON_API
@@ -252,7 +253,7 @@ class Monitor {
 #endif
             vm.opaque = &tracker;
             vm.page_fault = Tracker::page_in;
-            require(!hv_vm_protect(RamBase, RamSize, 0), "protect loading RAM failed");
+            require(!hv_vm_protect(RamBase, vm.ram_bytes(), 0), "protect loading RAM failed");
             CpuState cpu;
             std::memcpy(&cpu, store.shm->cpu, sizeof(cpu));
             vm.restore(cpu);
@@ -342,10 +343,11 @@ class Monitor {
                 device_response = devices.control(device_request);
                 poll_devices = devices.needs_poll();
             }
-            else if (c == 'T') {
+            else if (c == 'T' || c == 'A') {
                 std::lock_guard lock(vm.io);
-                fifo_full = !vm.can_send();
-                if (!fifo_full) vm.send(serial_input);
+                serial_accepted = 0;
+                while (serial_accepted < serial_size && vm.can_send())
+                    vm.send(serial_input[serial_accepted++]);
             } else if (c == 'S') {
                 require(paused, "snapshot requires a paused VM");
                 tracker.resume_tracking();
@@ -414,11 +416,17 @@ public:
             if (c == 'P') running = false;
             if (c == 'U') running = true;
             if (c == 'D') device_request = read_device_request();
-            if (c == 'T') {
-                // NUL is a valid payload and must be distinguished from EOF.
-                ssize_t n;
-                do { n = read(0, &serial_input, 1); } while (n < 0 && errno == EINTR);
-                require(n == 1, "missing UART byte");
+            if (c == 'T' || c == 'A') {
+                // T carries one byte. A carries a count and up to one FIFO
+                // of raw bytes, including NUL and worker command characters.
+                serial_size = c == 'T' ? 1 : static_cast<unsigned char>(receive(0));
+                require(serial_size && serial_size <= sizeof(serial_input), "invalid UART length");
+                for (unsigned got = 0; got < serial_size;) {
+                    ssize_t n = read(0, serial_input + got, serial_size - got);
+                    if (n < 0 && errno == EINTR) continue;
+                    require(n > 0, "missing UART data");
+                    got += n;
+                }
             }
 #endif
             command.store(c);
@@ -429,7 +437,8 @@ public:
 #ifdef TACHYON_API
             if (c == 'D') { send_device_response(ack, device_response); continue; }
             if (c == 'S') store.finish();
-            send_byte(ack, c == 'T' && fifo_full ? 'F' : 'K');
+            if (c == 'A') send_byte(ack, static_cast<char>(serial_accepted));
+            else send_byte(ack, c == 'T' && !serial_accepted ? 'F' : 'K');
 #else
             if (c == 'S' || c == 'C' || c == 'V') store.finish();
             send_byte(ack, 'K');

@@ -276,11 +276,17 @@ void Machine::resume_peers() {
 }
 #endif
 
-Machine::Machine(void* ram) {
+Machine::Machine(void* ram)
+#ifdef TACHYON_API
+    : ram_bytes_(ApiDevices::memory_size())
+#endif
+{
     HV(hv_vm_create(nullptr));
     bool created = false;
     try {
-        HV(hv_vm_map(ram, RamBase, RamSize, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC));
+        // The snapshot buffer has fixed capacity. Only the configured
+        // prefix is guest RAM, even when the guest ignores its device tree.
+        HV(hv_vm_map(ram, RamBase, ram_bytes_, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC));
         auto gic = hv_gic_config_create();
         if (!gic) throw std::runtime_error("cannot create GIC configuration");
         auto status = hv_gic_config_set_distributor_base(gic, GicDist);
@@ -333,7 +339,7 @@ void Machine::save(CpuState& s) {
     std::memset(&s, 0, sizeof(s));
     s.ticks = mach_absolute_time();
     s.count = cpus();
-    s.memory_mib = unsigned(ApiDevices::memory_size() >> 20);
+    s.memory_mib = unsigned(ram_bytes_ >> 20);
     s.phase = Team::Started;
     save_core(id_, s);
     team_->checkpoint(&s, nullptr);
@@ -345,7 +351,7 @@ void Machine::save(CpuState& s) {
 }
 
 void Machine::restore(const CpuState& s) {
-    if (s.count != cpus() || s.memory_mib != ApiDevices::memory_size() >> 20 ||
+    if (s.count != cpus() || s.memory_mib != ram_bytes_ >> 20 ||
         s.phase != Team::Started || !s.power.valid() ||
         s.serial.head >= sizeof(uart_.fifo) || s.serial.count > sizeof(uart_.fifo))
         throw std::runtime_error("invalid CPU count, RAM size or device state");
@@ -511,14 +517,14 @@ int Machine::run() {
         const auto esr = info->exception.syndrome;
         const auto ec = (esr >> 26) & 63;
         if (page_fault && (ec == 0x20 || ec == 0x24) &&
-            info->exception.physical_address - RamBase < RamSize) {
+            info->exception.physical_address - RamBase < ram_bytes_) {
             page_fault(info->exception.physical_address, opaque);
             continue;
         }
         if (ec == 0x24) { // stage 2 data abort
             const auto addr = info->exception.physical_address;
             const bool store = esr & (1u << 6);
-            if (store && addr - RamBase < RamSize && write_fault) {
+            if (store && addr - RamBase < ram_bytes_ && write_fault) {
                 write_fault(addr, opaque);
                 continue;  // retry the trapped instruction
             }
@@ -581,7 +587,7 @@ int Machine::run() {
                 auto& other = team_->core[target];
                 if (other.phase != Team::Off) {
                     answer = other.phase == Team::Starting ? -5 : -4;
-                } else if ((entry & 3) || entry - RamBase >= RamSize) {
+                } else if ((entry & 3) || entry - RamBase >= ram_bytes_) {
                     answer = -9;
                 } else {
                     other.entry = entry;

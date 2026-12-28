@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 from api_stub import server
@@ -51,6 +52,28 @@ class DeviceRequests(unittest.TestCase):
         launch = self.vm.launch
         self.assertEqual((launch["op"], launch["cpus"], launch["ram_mib"]), ("B", 1, 256))
         return launch["args"], launch["board"]
+
+    @unittest.skipUnless(sys.platform == "darwin", "HVF serial batches")
+    def test_serial_backpressure_and_pause(self):
+        self.start()
+        self.request("PATCH", "/vm", state="Paused")
+        # Cross server read boundaries with every byte, including NUL and
+        # worker opcodes. End with a single-byte request.
+        data = bytes(range(256)) * 2 + b"Q"
+        self.vm.stdin.write(data)
+        self.vm.stdin.flush()
+        serial = self.vm.root / "serial"
+        time.sleep(0.05)
+        self.assertFalse(serial.exists())
+        self.request("PATCH", "/vm", state="Resumed")
+        until = time.monotonic() + 5
+        while not serial.exists() or serial.stat().st_size < len(data):
+            if time.monotonic() >= until:
+                self.fail("Serial input stalled")
+            time.sleep(0.01)
+        self.assertEqual(serial.read_bytes(), data)
+        self.assertGreater(int((self.vm.root / "batches").read_text()), 1)
+        self.assertEqual(self.request("GET", "/")["state"], "Running")
 
     def test_block_root_order_limits_and_live_replacement(self):
         data = dict(drive_id="data", is_root_device=False, path_on_host=self.disk)

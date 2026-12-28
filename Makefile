@@ -37,6 +37,14 @@ build/tachyonvm-api-worker: $(API_DEVICES) $(API_HEADERS) $(DRIVER) src/hvf.hpp 
 	$(CXX) $(CXXFLAGS) -DTACHYON_API $(DRIVER) $(API_DEVICES) -framework Hypervisor -o $@
 	codesign -s - -f --entitlements scripts/hypervisor.entitlements $@
 
+.PHONY: api-memory-test
+api-memory-test: build/test-hvf-memory
+	build/test-hvf-memory
+
+build/test-hvf-memory: tests/hvf_memory.cpp src/hvf.cpp src/boot.cpp src/hvf.hpp src/boot.hpp $(API_DEVICES) $(API_HEADERS) scripts/hypervisor.entitlements | build
+	$(CXX) $(CXXFLAGS) -DTACHYON_API -Isrc tests/hvf_memory.cpp src/hvf.cpp src/boot.cpp $(API_DEVICES) -framework Hypervisor -o $@
+	codesign -s - -f --entitlements scripts/hypervisor.entitlements $@
+
 guest:
 	scripts/guest.sh
 
@@ -89,6 +97,27 @@ ping: build/rv-net guest
 
 web: all .assets/ubuntu.cpio
 	python3 web/bench.py --runs 25 --output build/web.json
+
+.PHONY: node-image node-demo node-test node-bench
+NODE_ZIG = $(if $(ZIG),$(ZIG),.tools/zig/zig)
+build/node/init: web/node_init.c | guest
+	mkdir -p build/node
+	$(NODE_ZIG) cc -target aarch64-linux-musl -static -O2 -s -Wall -Werror $< -o $@
+
+build/node/node.cpio: build/node/init web/node_agent.js web/node_image.py .assets/ubuntu.cpio
+	python3 -B web/node_image.py --init $< --app web/node_agent.js --output $@
+
+build/node/node.cpio.gz: build/node/node.cpio
+	gzip -n -6 -c $< > $@.tmp && mv $@.tmp $@
+
+node-image: build/node/node.cpio.gz
+node-demo: api node-image
+	python3 -B web/node_vm.py
+node-test: api node-image
+	python3 -B web/node_test.py
+NODE_RUNS ?= 30
+node-bench: api node-image
+	python3 -B web/node_bench.py --runs $(NODE_RUNS)
 
 endif
 

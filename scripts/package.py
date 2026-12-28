@@ -19,7 +19,7 @@ def inputs():
                 continue
             if any(part.startswith(".") or part == "__pycache__" for part in file.relative_to(ROOT).parts):
                 continue
-            if file.suffix not in (".mk", ".md", ".hpp", ".cpp", ".inc", ".h", ".c", ".sh", ".py",
+            if file.suffix not in (".mk", ".md", ".hpp", ".cpp", ".inc", ".h", ".c", ".sh", ".py", ".js",
                                    ".txt", ".log", ".json", ".sha256", ".entitlements") and file.name != "init":
                 continue
             yield file

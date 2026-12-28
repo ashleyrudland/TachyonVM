@@ -136,6 +136,21 @@ def main():
             vm.call(bench.load_packet(second))  # resume_vm=true
             vm.state("Running")
             vm.ping()
+            if sys.platform == "darwin":
+                # Multiple HVF FIFO loads plus a trailing byte. The raw
+                # guest replies once per character, including NUL.
+                burst = b"pAQ\0" * 64 + b"p"
+                vm.call(wire.PAUSE)
+                vm.proc.stdin.write(burst)
+                if b"\x01" in vm.serial(0.05):
+                    raise RuntimeError("Serial burst reached paused guest")
+                vm.call(wire.RESUME)
+                replies = 0
+                until = time.monotonic() + 5
+                while replies < len(burst) and time.monotonic() < until:
+                    replies += vm.serial(0.05).count(b"\x01")
+                if replies != len(burst) or b"\x01" in vm.serial(0.05):
+                    raise RuntimeError(f"Expected {len(burst)} guest replies, got {replies}")
         print("Fresh auto-resumed restore and UART ping passed", flush=True)
 
 

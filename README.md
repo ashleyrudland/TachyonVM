@@ -327,6 +327,8 @@ Use trusted guest images, clients and checkpoints. For Linux API workers, Tachyo
 
 On Linux x86-64 or ARM64, run `make test` to build and check the codec and snapshot store. Run `make kvm-check` to verify access to `/dev/kvm`. See the [Linux instructions](linux/README.md) for dependencies, supported hosts and full guest tests. On Apple silicon, follow the [macOS instructions](#apple-silicon-and-hypervisorframework).
 
+On Apple silicon, `make node-demo` boots Linux in TachyonVM and evaluates `6 * 7` in Node.js. Use the [serial console and benchmark guide](web/node.md) to send more commands, restore a ready guest or compare the image formats. See [CPU and RAM limits](scripts/firecracker.md#cpu-and-memory-limits) for configuration and enforcement.
+
 ## Firecracker API
 
 The [native C++ server](src/api/main.cpp) speaks HTTP over a private Unix socket. FTLC compiles the server on Linux and Apple silicon. The server and worker run without Python. Start one server per VM.

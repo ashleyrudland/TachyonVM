@@ -137,6 +137,18 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(saved["boot-source"], boot)
         self.assertEqual(self.request("GET", "/")["state"], "Not started")
 
+    def test_machine_limit_boundaries(self):
+        for cpus, ram in ((1, 64), (8, 512)):
+            self.request("PUT", "/machine-config", {"vcpu_count": cpus, "mem_size_mib": ram})
+        before = self.request("GET", "/machine-config")
+        self.assertEqual((before["vcpu_count"], before["mem_size_mib"]), (8, 512))
+        for cpus, ram in ((0, 512), (9, 512), (8, 513), (1, 63)):
+            self.request("PUT", "/machine-config", {"vcpu_count": cpus, "mem_size_mib": ram}, 400)
+            self.assertEqual(self.request("GET", "/machine-config"), before)
+        self.request("PUT", "/hotplug/memory", {"total_size_mib": 2048})
+        self.request("PUT", "/hotplug/memory", {"total_size_mib": 2176}, 400)
+        self.assertEqual(self.request("GET", "/vm/config")["memory-hotplug"]["total_size_mib"], 2048)
+
     def test_invalid_json_does_not_mutate_or_break_keepalive(self):
         self.request("PUT", "/mmds", {"key": "original"})
         for body in (b"", b"{", b"[]", b"null", b'{"x":"\xff"}', b'{"x":NaN}', b'{"x":Infinity}',

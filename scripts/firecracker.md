@@ -98,6 +98,15 @@ The final query should report `"state": "Paused"`. Set `resume_vm` to `true` on 
 
 Clients can reuse an HTTP/1.1 connection. Send JSON with a Content-Length of at most 51,200 bytes. Successful reads return 200 and JSON. Successful changes return 204. Invalid requests return a JSON object with a `fault_message`. Use `--config-file` with `boot-source` and optional `machine-config` to start a configured VM at launch. The server also accepts `--log-path`, `--level`, `--show-level`, `--show-log-origin` and `--metrics-path`.
 
+## CPU and memory limits
+
+Set `vcpu_count` and `mem_size_mib` with `PUT /machine-config` before starting the VM. The default is one vCPU and 128 MiB. The [API validator](../src/api/checkpoint.hpp) accepts 1–8 vCPUs and 64–512 MiB of base memory. An invalid update returns HTTP 400 and leaves the previous settings intact. Changing the base configuration after boot also returns HTTP 400. Restoring a snapshot uses its saved configuration.
+
+- Linux schedules runnable threads across the configured vCPUs. Saturation makes work wait for CPU time. The count sets parallelism, without reserving physical cores or limiting the CPU time of host helpers.
+- The [Apple hypervisor](../src/hvf.cpp), [x86 KVM](../linux/kvm.cpp) and [ARM KVM](../linux/arm.cpp) map the configured base RAM. Linux reserves some RAM for itself. Applications may see failed allocations or the guest kernel may kill a process under memory pressure. Critical task failures can stop the guest.
+- Optional [memory hotplug](../src/api/devices.hpp) adds a separately configured region of up to 2,048 MiB. The guest needs a supported driver and must bring the requested memory online. Leave this device out when base RAM should be the only system RAM.
+- Budget host resources separately. The monitor has a fixed-capacity backing region, snapshot buffers and worker processes. Guest limits do not put a hard ceiling on the host's total resident memory or CPU use. On Apple silicon, `make api-memory-test` checks the actual boundary of the base RAM mapping.
+
 ## Configuring devices
 
 Use PUT before `InstanceStart`. For example, create an empty disk in the private directory from the example above and add these calls before starting the VM. The same VM can be paused and snapshotted with these devices attached.

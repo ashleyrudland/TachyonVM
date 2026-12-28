@@ -74,6 +74,7 @@ public:
     int run();     // One serial byte, -1 on kick, -2 on shutdown.
     void kick();   // Only this method can be called from another thread.
     void send(unsigned char ch);
+    uint64_t ram_bytes() const { return ram_bytes_; }
 #ifdef TACHYON_API
     PowerButton power;
     class ApiDevices* devices = nullptr;
@@ -97,9 +98,12 @@ public:
 
 private:
 #ifdef TACHYON_API
+    const uint64_t ram_bytes_;
     struct Team;
     std::unique_ptr<Team> team_;
     int run_core(unsigned index);
+#else
+    static constexpr uint64_t ram_bytes_ = RamSize;
 #endif
     uint64_t id_{};
     void* exit_{};

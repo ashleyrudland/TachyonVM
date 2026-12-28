@@ -177,6 +177,20 @@ struct Worker {
         try { put(command_fd.fd, cmd); return ack(cmd.front() == 'T'); }
         catch (...) { shutdown(); throw; }
     }
+#ifdef __APPLE__
+    // One control round trip per 16550 FIFO. The worker returns the number
+    // actually queued, so the server keeps any suffix across backpressure.
+    size_t serial_batch(const string& pending) {
+        auto count = std::min<size_t>(pending.size(), 16);
+        try {
+            put(command_fd.fd, string("A") + static_cast<char>(count) + pending.substr(0, count));
+            unsigned char accepted;
+            read_all(reply_fd.fd, &accepted, 1, true);
+            check(accepted <= count, "Invalid serial acknowledgement");
+            return accepted;
+        } catch (...) { shutdown(); throw; }
+    }
+#endif
     vector<uint64_t> device(const vector<string>& args) {
         string msg = encode(args);
         check(!msg.empty() && msg.size() <= 65536, "Invalid device command length");

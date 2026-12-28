@@ -23,6 +23,7 @@ def worker():
         board = [line.rstrip("\n").split("\x1f") for line in fp]
     os.write(reply, b"K")
     stream = sys.stdin.buffer
+    batches = 0
     while True:
         op = stream.read(1)
         if not op or op == b"Q":
@@ -57,8 +58,21 @@ def worker():
             data = options["response"].encode()
             os.write(reply, len(data).to_bytes(4, "little") + data)
             continue
-        elif op == b"T":
-            stream.read(1)
+        elif op in (b"T", b"A"):
+            size = 1 if op == b"T" else stream.read(1)[0]
+            if not 1 <= size <= 16:
+                raise ValueError("Invalid UART batch size")
+            data = stream.read(size)
+            if op == b"A":
+                # First a full FIFO, then only three free slots per attempt.
+                batches += 1
+                data = data[:0 if batches == 1 else 3]
+                (root / "batches").write_text(str(batches))
+            with (root / "serial").open("ab") as out:
+                out.write(data)
+            if op == b"A":
+                os.write(reply, bytes([len(data)]))
+                continue
         elif op not in (b"P", b"U"):
             raise ValueError(f"Unexpected worker command {op!r}")
         os.write(reply, b"K")
@@ -71,9 +85,10 @@ class Client:
     fail_start = False
     response = "+"
 
-    def __init__(self, root, sock):
+    def __init__(self, root, sock, stdin):
         self.root = root
         self.sock = sock
+        self.stdin = stdin
 
     @property
     def launch(self):
@@ -133,7 +148,7 @@ def server(path):
         (root / "commands").touch()
         with subprocess.Popen([executable, "--api-sock", path, "--id", "demo"], cwd=ROOT,
                               env=dict(os.environ, TACHYON_NO_STANDBY="1"),
-                              stdin=subprocess.DEVNULL) as proc, socket.socket(socket.AF_UNIX) as sock:
+                              stdin=subprocess.PIPE) as proc, socket.socket(socket.AF_UNIX) as sock:
             try:
                 sock.settimeout(10)
                 deadline = time.monotonic() + 5
@@ -145,7 +160,7 @@ def server(path):
                         if proc.poll() is not None or time.monotonic() >= deadline:
                             raise RuntimeError("Native API did not start")
                         time.sleep(0.01)
-                yield Client(root, sock)
+                yield Client(root, sock, proc.stdin)
             finally:
                 sock.close()
                 proc.terminate()
