@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Firecracker v1.19 HTTP control for TachyonVM's single-vCPU, initramfs board."""
+"""Firecracker v1.19 HTTP control for TachyonVM's single-vCPU board."""
 import argparse
 import json
 import os
@@ -7,7 +7,6 @@ from pathlib import Path
 import platform
 import signal
 import socketserver
-import stat
 import sys
 import tempfile
 import threading
@@ -15,25 +14,13 @@ import time
 from http.server import BaseHTTPRequestHandler
 
 from api_worker import Worker, fingerprint
+from api_devices import BEFORE_START, Devices, boolean, check, fields, integer, path, regular
 
 VERSION = "1.19.0-tachyonvm"
 FORMAT = "TachyonVM-1/" + sys.platform + "/" + platform.machine()
-DEFAULTS = dict(vcpu_count=1, mem_size_mib=512, smt=False, track_dirty_pages=False,
+DEFAULTS = dict(vcpu_count=1, mem_size_mib=128, smt=False, track_dirty_pages=False,
                 huge_pages="None", pcie_hotplug_ports=0, mem_backend=None)
 LIMIT = 51200
-
-
-def check(condition, message):
-    if not condition:
-        raise ValueError(message)
-
-
-def fields(data, required=(), optional=()):
-    check(type(data) is dict, "Expected a JSON object")
-    for key in required:
-        check(key in data, "Missing field " + key)
-    for key in data:
-        check(key in required or key in optional, "Unsupported field " + key)
 
 
 def unique(pairs):
@@ -51,27 +38,17 @@ def parse(data):
     return value
 
 
-def boolean(value):
-    check(type(value) is bool, "Expected a boolean")
-    return value
-
-
-def path(value):
-    check(isinstance(value, str) and value and "\0" not in value, "Invalid file path")
-    value.encode("utf-8")
-    return Path(value)
-
-
-def regular(file):
-    check(stat.S_ISREG(file.lstat().st_mode), "Expected a regular file")
-    return file
-
-
 def machine(data, base=None):
     fields(data, ("vcpu_count", "mem_size_mib") if base is None else (), (*DEFAULTS, "cpu_template"))
     config = dict(DEFAULTS if base is None else base)
+    cpus = data.get("vcpu_count", config["vcpu_count"])
+    if type(cpus) is int and (cpus == 0 or (cpus > 1 and cpus % 2 and data.get("smt") is True)):
+        raise ValueError("Machine config error: The number of vCPUs must be greater than 0 "
+                         "and must be 1 or an even number if SMT is enabled.")
     for key, value in data.items():
-        if key == "track_dirty_pages":
+        if key == "mem_size_mib":
+            config[key] = integer(value, 64, 512)
+        elif key == "track_dirty_pages":
             config[key] = boolean(value)
         elif key == "cpu_template":
             check(value in (None, "None"), "CPU templates are unavailable")
@@ -82,15 +59,18 @@ def machine(data, base=None):
     return config
 
 
-def boot_source(data):
-    fields(data, ("kernel_image_path", "initrd_path"), ("boot_args",))
+def boot_source(data, *, restoring=False):
+    fields(data, ("kernel_image_path",), ("initrd_path", "boot_args"))
     for key in ("kernel_image_path", "initrd_path"):
+        if key == "initrd_path" and data.get(key) is None:
+            continue
         file = path(data[key])
-        check(file.is_file() and file.stat().st_size > 0, "Missing or empty " + key)
-    args = data.get("boot_args", "console=ttyS0 reboot=k panic=1 pci=off")
-    check(isinstance(args, str) and "\0" not in args and len(args.encode()) < 2048,
+        if not restoring:
+            check(file.is_file() and file.stat().st_size > 0, "Missing or empty " + key)
+    args = data.get("boot_args")
+    check(args is None or (isinstance(args, str) and "\0" not in args and len(args.encode()) < 2048),
           "Invalid kernel command line")
-    return dict(data, boot_args=args)
+    return dict(data, boot_args=args, initrd_path=data.get("initrd_path"))
 
 
 def merge(target, patch):
@@ -118,6 +98,7 @@ class Instance:
         self.lock = threading.Lock()
         self.state = "Not started"
         self.machine = DEFAULTS.copy()
+        self.devices = Devices()
         self.boot = self.worker = self.mmds = None
         self.logger = self.metrics = self.serial = None
         self.log = self.sink = self.output = None
@@ -193,6 +174,7 @@ class Instance:
     def save(self, data):
         fields(data, ("snapshot_path", "mem_file_path"), ("snapshot_type", "sync_snapshot_files"))
         check(self.state == "Paused", "Pause the VM before creating a snapshot")
+        check(not self.devices.count(), "Snapshots with virtio devices are not supported")
         check(data.get("snapshot_type", "Full") == "Full", "Only Full snapshots are supported")
         sync = boolean(data.get("sync_snapshot_files", True))
         state, memory = path(data["snapshot_path"]), path(data["mem_file_path"])
@@ -209,7 +191,7 @@ class Instance:
                 tempfile.TemporaryDirectory(dir=memory.parent) as image_dir:
             image = self.worker.save(Path(image_dir))
             obj = {"format": FORMAT, "image": fingerprint(image),
-                   "machine-config": dict(self.machine, mem_backend=None)}
+                   "machine-config": dict(self.machine, mem_backend=None), "boot-source": self.boot}
             tmp = Path(state_dir) / "state"
             with tmp.open("xb") as out:
                 os.fchmod(out.fileno(), 0o600)
@@ -241,13 +223,16 @@ class Instance:
                     os.close(fd)
 
     def load(self, data):
-        check(not (self.worker or self.configured or self.boot or self.serial or self.mmds is not None),
-              "Load requires a fresh instance with only logging or metrics configured")
         fields(data, ("snapshot_path",), ("mem_file_path", "mem_backend", "resume_vm",
                "enable_diff_snapshots", "track_dirty_pages", "network_overrides",
                "drive_overrides", "pmem_overrides", "clock_realtime", "huge_pages"))
+        check("mem_file_path" in data or "mem_backend" in data,
+              "An error occurred when deserializing the json body of a request: missing field: "
+              "either `mem_backend` or `mem_file_path` is required.")
         check(("mem_file_path" in data) != ("mem_backend" in data),
               "Specify exactly one of mem_backend or mem_file_path")
+        check(not (self.worker or self.configured or self.boot or self.serial or self.mmds is not None or self.devices.count()),
+              "Load requires a fresh instance with only logging or metrics configured")
         check(not ("track_dirty_pages" in data and "enable_diff_snapshots" in data),
               "Specify only one dirty tracking option")
         for key in ("network_overrides", "drive_overrides", "pmem_overrides"):
@@ -264,47 +249,61 @@ class Instance:
             raw = state.read(LIMIT + 1)
         check(len(raw) <= LIMIT, "Invalid snapshot state file")
         obj = parse(raw)
-        fields(obj, ("format", "image", "machine-config"))
+        fields(obj, ("format", "image", "machine-config"), ("boot-source",))
         check(obj["format"] == FORMAT, "Incompatible TachyonVM snapshot")
         check(obj["image"] == fingerprint(memory), "Snapshot state and memory do not match")
         config = machine(obj["machine-config"])
+        # Record what booted the guest without reopening its original images.
+        boot = obj.get("boot-source")
+        if boot is not None:
+            boot = boot_source(boot, restoring=True)
         config.update(track_dirty_pages=dirty, mem_backend=backend)
-        self.worker = Worker(None, self.stop, memory, not resume, self.output, self.log)
+        self.worker = Worker(None, self.stop, memory, not resume, self.output, self.log, ram_mib=config["mem_size_mib"])
         self.machine = config
+        self.boot = boot
         self.set_running(resume)
 
     def dispatch(self, method, route, data):
         check(not self.stop.is_set(), "Instance is shutting down")
+        check(route.startswith("/") and not route.startswith("//"), "Invalid resource path")
+        if route.split("/")[1] in ("drives", "pmem", "network-interfaces", "entropy", "vsock",
+                                   "balloon", "hotplug") or route == "/mmds/config":
+            return self.devices.dispatch(method, route, data, self.worker, self.machine["mem_size_mib"])
         if method == "GET":
             if route == "/":
                 return dict(id=self.id, state=self.state, app_name="TachyonVM", vmm_version=VERSION)
             if route == "/version":
                 return {"firecracker_version": VERSION}
-            if route == "/machine-config":
-                return self.machine
-            if route == "/vm/config":
+            if route in ("/machine-config", "/vm/config"):
                 config = self.machine.copy()
-                if config["mem_backend"]:
-                    config.pop("smt")
-                return {"machine-config": config, "boot-source": self.boot, "drives": [],
-                        "network-interfaces": [], "pmem": [], "device-passthrough": [],
-                        "logger": self.logger, "metrics": self.metrics}
+                if config["mem_backend"] is None:
+                    config.pop("mem_backend")
+                if route == "/machine-config":
+                    return config
+                # Logger and metrics sinks are process-local, outside the VM configuration.
+                return {"machine-config": config, "boot-source": self.boot, **self.devices.config(),
+                        "logger": None, "metrics": None}
             if route == "/mmds":
+                if self.devices.mmds and self.devices.mmds["disable_host_get"]:
+                    raise PermissionError("Host MMDS queries are disabled")
                 return self.mmds or {}
         elif route == "/machine-config" and method in ("PUT", "PATCH"):
             check(not self.worker, "Machine configuration is only available before boot")
-            self.machine = machine(data, self.machine if method == "PATCH" else None)
+            candidate = machine(data, self.machine if method == "PATCH" else None)
+            check(not self.devices.balloon or self.devices.balloon["amount_mib"] <= candidate["mem_size_mib"],
+                  "Balloon exceeds configured RAM")
+            self.machine = candidate
             self.configured = True
             return
         elif route == "/mmds" and method in ("PUT", "PATCH"):
             check(method == "PUT" or self.mmds is not None, "MMDS is not initialized")
             merged = merge(self.mmds, data) if method == "PATCH" else data
-            check(len(json.dumps(merged, allow_nan=False).encode()) <= LIMIT, "MMDS data too large")
+            self.devices.set_metadata(self.worker, merged)
             self.mmds = merged
             return
         elif method == "PATCH" and route == "/vm":
             fields(data, ("state",))
-            check(self.worker, "Instance has not started")
+            check(self.worker, BEFORE_START)
             check(data["state"] in ("Paused", "Resumed"), "Expected Paused or Resumed")
             pause = data["state"] == "Paused"
             self.worker.command(b"P" if pause else b"U")
@@ -319,12 +318,22 @@ class Instance:
                 return
             if route == "/actions":
                 fields(data, ("action_type",))
+                if data["action_type"] == "SendCtrlAltDel":
+                    check(self.worker, BEFORE_START)
+                    self.worker.device("power")
+                    return
                 if data["action_type"] == "FlushMetrics":
+                    check(self.worker, BEFORE_START)
                     return self.flush()
                 check(data["action_type"] == "InstanceStart", "Unsupported action")
                 check(not self.worker, "Instance has already started")
-                check(self.boot, "Configure a kernel and initrd before starting")
-                self.worker = Worker(self.boot, self.stop, output=self.output, log=self.log)
+                check(self.boot, "Configure a kernel before starting")
+                args = self.boot["boot_args"]
+                if args is None:
+                    args = "console=ttyS0 reboot=k panic=1 pci=off"
+                args, devices = self.devices.board(args, self.mmds)
+                self.worker = Worker(dict(self.boot, boot_args=args), self.stop, output=self.output,
+                                     log=self.log, ram_mib=self.machine["mem_size_mib"], devices=devices)
                 self.set_running(True)
                 return
             if route == "/snapshot/create":
@@ -408,13 +417,17 @@ class Request(BaseHTTPRequestHandler):
             if self.command == "GET":
                 check(not size, "GET requests cannot contain a body")
                 data = {}
+            elif not size and self.command == "PATCH" and self.path in (
+                    "/balloon/hinting/start", "/balloon/hinting/stop"):
+                data = {}
             else:
                 data = parse(raw)
             with instance.lock:
                 reply = instance.dispatch(self.command, self.path, data)
                 code = 204 if reply is None else 200
         except (ValueError, OSError, RuntimeError, OverflowError) as error:
-            code, reply = 400, {"fault_message": str(error)}
+            code = 405 if self.path == "/mmds" and isinstance(error, PermissionError) else 400
+            reply = {"fault_message": str(error)}
         with instance.lock:
             instance.requests += 1
             instance.failures += int(code >= 400)
@@ -483,13 +496,23 @@ def main():
             instance.configure("metrics", dict(metrics_path=args.metrics_path))
         if args.config_file:
             config = parse(args.config_file.read_bytes())
-            fields(config, ("boot-source",), ("machine-config", "logger", "metrics", "serial",
-                                              "drives", "network-interfaces", "pmem"))
-            for name, value in config.items():
-                if name in ("drives", "network-interfaces", "pmem"):
-                    check(value == [], "Unsupported device configuration")
+            resources = {"drives": "drive_id", "network-interfaces": "iface_id", "pmem": "id"}
+            routes = {"memory-hotplug": "hotplug/memory", "mmds-config": "mmds/config"}
+            order = ("machine-config", "boot-source", "logger", "metrics", "serial", *resources,
+                     "entropy", "vsock", "balloon", *routes)
+            fields(config, ("boot-source",), order)
+            for name in order:
+                if name not in config:
+                    continue
+                value = config[name]
+                if name in resources:
+                    check(type(value) is list, "Device collection must be an array")
+                    for device in value:
+                        check(type(device) is dict and isinstance(device.get(resources[name]), str),
+                              "Missing device ID")
+                        instance.dispatch("PUT", "/" + name + "/" + device[resources[name]], device)
                 else:
-                    instance.dispatch("PUT", "/" + name, value)
+                    instance.dispatch("PUT", "/" + routes.get(name, name), value)
             instance.dispatch("PUT", "/actions", {"action_type": "InstanceStart"})
         return serve(args.api_sock, instance)
     except (OSError, ValueError, RuntimeError) as error:

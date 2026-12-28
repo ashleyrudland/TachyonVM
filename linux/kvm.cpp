@@ -2,6 +2,9 @@
 // register ordering and UART behaviour follow BloodVM (MIT, see LICENSES).
 #if defined(__x86_64__)
 #include "kvm.hpp"
+#ifdef TACHYON_API
+#include "../src/api_devices.hpp"
+#endif
 #include <algorithm>
 #include <asm/bootparam.h>
 #include <cerrno>
@@ -131,7 +134,11 @@ void encode_boot(uint8_t* ram, const Boot& b, const char* line) {
     p.e820_entries = 3;
     p.e820_table[0] = {0, Mp, 1};
     p.e820_table[1] = {Mp, High - Mp, 2};
+#ifdef TACHYON_API
+    p.e820_table[2] = {High, ApiDevices::memory_size() - High, 1};
+#else
     p.e820_table[2] = {High, RamSize - High, 1};
+#endif
     put(ram + Params, p);
     const uint64_t gdt[] = {0, 0x00af9b000000ffff, 0x00cf93000000ffff, 0x008f8b000000ffff};
     std::memcpy(ram + Gdt, gdt, sizeof(gdt));
@@ -200,8 +207,18 @@ bool migratable(uint32_t i) {
 
 Boot load_guest(void* memory, const char* kernel, const char* initrd, const char* args) {
     auto* ram = static_cast<uint8_t*>(memory);
+#ifdef TACHYON_API
+    File image(kernel);
+    std::unique_ptr<File> archive;
+    if (*initrd) archive = std::make_unique<File>(initrd);
+    const auto archive_bytes = archive ? archive->size : 0;
+    const auto guest_bytes = ApiDevices::memory_size();
+    require(archive_bytes <= guest_bytes / 2, "initramfs too large");
+#else
     File image(kernel), archive(initrd);
     require(archive.size <= RamSize / 2, "initramfs too large");
+    const auto archive_bytes = archive.size, guest_bytes = RamSize;
+#endif
     Elf64_Ehdr e{};
     image.get(&e, sizeof(e));
     require(!std::memcmp(e.e_ident, ELFMAG, SELFMAG) && e.e_ident[EI_CLASS] == ELFCLASS64 &&
@@ -209,7 +226,7 @@ Boot load_guest(void* memory, const char* kernel, const char* initrd, const char
             e.e_phentsize == sizeof(Elf64_Phdr) && e.e_phnum <= 256 &&
             e.e_phoff <= image.size && e.e_phnum * sizeof(Elf64_Phdr) <= image.size - e.e_phoff,
             "expected a little-endian x86-64 Linux vmlinux ELF image");
-    Boot b{e.e_entry, Params, 0, (RamSize - archive.size) & ~4095ull, archive.size};
+    Boot b{e.e_entry, Params, 0, (guest_bytes - archive_bytes) & ~4095ull, archive_bytes};
     bool entry_found = false;
     for (unsigned i = 0; i < e.e_phnum; ++i) {
         Elf64_Phdr ph{};
@@ -224,7 +241,12 @@ Boot load_guest(void* memory, const char* kernel, const char* initrd, const char
         if ((ph.p_flags & PF_X) && b.pc - ph.p_paddr < ph.p_filesz) entry_found = true;
     }
     require(entry_found, "no executable ELF segment at physical kernel entry");
+#ifdef TACHYON_API
+    if (archive) archive->get(ram + b.initrd, b.initrd_bytes);
+    else b.initrd = 0;
+#else
     archive.get(ram + b.initrd, b.initrd_bytes);
+#endif
     encode_boot(ram, b, args);
     return b;
 }
@@ -490,6 +512,9 @@ void Machine::save(CpuState& s) {
     }
     KVM(vm_, KVM_GET_PIT2, &s.pit);
     s.serial = uart_;
+#ifdef TACHYON_API
+    s.keyboard = keyboard;
+#endif
 }
 
 void Machine::restore(const CpuState& s) {
@@ -516,6 +541,10 @@ void Machine::restore(const CpuState& s) {
     KVM(vm_, KVM_SET_PIT2, &s.pit);
     for (const auto& chip : s.chips) KVM(vm_, KVM_SET_IRQCHIP, &chip);
     uart_ = s.serial;
+#ifdef TACHYON_API
+    require(s.keyboard.valid(), "invalid keyboard state");
+    keyboard = s.keyboard;
+#endif
     deadline_ = s.has_deadline;
     // Avoid KVM's near-equal-TSC synchronization heuristic on this fresh vCPU.
     set_one(cpu_, Tsc, s.tsc + (1ull << 62));
@@ -533,6 +562,17 @@ void Machine::kick() {
     require(!pthread_kill(owner_, Kick), "kick vCPU");
 }
 
+#ifdef TACHYON_API
+void Machine::keyboard_irq() {
+    if (!(keyboard.control & 1) || !keyboard.count) return;
+    kvm_irq_level line{};
+    line.irq = 1;
+    line.level = 1;
+    KVM(vm_, KVM_IRQ_LINE, &line);
+    line.level = 0;
+    KVM(vm_, KVM_IRQ_LINE, &line);
+}
+#endif
 void Machine::pulse() {
     kvm_irq_level line{};
     line.irq = 4;
@@ -584,6 +624,20 @@ int Machine::run() {
             uint64_t n = uint64_t(io.count) * io.size;
             require(io.data_offset <= run_bytes_ && n <= run_bytes_ - io.data_offset, "invalid PIO exit");
             auto data = reinterpret_cast<uint8_t*>(run_) + io.data_offset;
+#ifdef TACHYON_API
+            if ((io.port == 0x60 || io.port == 0x64) && n == 1) {
+                const bool status = io.port == 0x64;
+                if (io.direction == KVM_EXIT_IO_IN) {
+                    *data = keyboard.read(status);
+                    if (!status) keyboard_irq();
+                } else {
+                    if (status && *data == 0xfe) return -2;
+                    keyboard.write(status, *data);
+                    if (!status) keyboard_irq();
+                }
+                break;
+            }
+#endif
             const bool com1 = io.port >= 0x3f8 && io.port < 0x400 && io.count == 1 && io.size == 1;
             if (io.direction == KVM_EXIT_IO_IN) {
                 if (com1) *data = read_uart(io.port - 0x3f8);
@@ -597,6 +651,9 @@ int Machine::run() {
         case KVM_EXIT_MMIO: {
             io_pending_ = true;
             auto& m = run_->mmio;
+#ifdef TACHYON_API
+            if (devices && devices->access(m.phys_addr, m.data, m.len, m.is_write)) break;
+#endif
             // A failed emulated access to a guarded page can arrive as
             // MMIO. Never return an unmapped-device value for guest RAM.
             if (m.phys_addr < RamSize) {

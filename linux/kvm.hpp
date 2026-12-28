@@ -5,6 +5,9 @@
 #include <cstdint>
 #include "uapi.hpp"
 #include <pthread.h>
+#ifdef TACHYON_API
+#include "keyboard.hpp"
+#endif
 
 namespace tachyon {
 inline constexpr uint64_t RamBase = 0, RamSize = 512ull << 20;
@@ -43,6 +46,9 @@ struct CpuState {
     Registers msrs;
     SerialState serial;
     uint8_t xsave[32768];
+#ifdef TACHYON_API
+    Keyboard keyboard;
+#endif
 };
 static_assert(sizeof(CpuState) <= 64 * 1024);
 
@@ -63,6 +69,9 @@ public:
     void kick();
     void send(unsigned char);
 #ifdef TACHYON_API
+    class ApiDevices* devices = nullptr;
+    Keyboard keyboard;
+    void keyboard_irq();
     bool can_send() const { return uart_.count < sizeof(uart_.fifo); }
 #endif
     int vm_fd() const { return vm_; }

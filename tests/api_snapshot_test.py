@@ -43,6 +43,7 @@ class Snapshots(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_restore_and_overwrite(self):
+        self.vm.boot = dict(kernel_image_path="missing-kernel", initrd_path=None, boot_args=None)
         self.vm.save(self.files)
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o600)
         self.vm.worker.payload = b"snapshot B"
@@ -52,12 +53,21 @@ class Snapshots(unittest.TestCase):
             restored = api.Instance("target")
             with patch.object(api, "Worker") as worker:
                 restored.load(dict(self.files, resume_vm=auto, enable_diff_snapshots=False))
-                worker.assert_called_once_with(None, restored.stop, self.image, not auto, None, None)
+                worker.assert_called_once_with(None, restored.stop, self.image, not auto, None, None, ram_mib=api.DEFAULTS["mem_size_mib"])
                 self.assertEqual(restored.state, "Running" if auto else "Paused")
                 config = restored.dispatch("GET", "/vm/config", {})
-                self.assertIsNone(config["boot-source"])
-                self.assertNotIn("smt", config["machine-config"])
+                self.assertEqual(config["boot-source"], self.vm.boot)
+                self.assertIs(config["machine-config"]["smt"], False)
                 self.assertEqual(config["machine-config"]["mem_backend"]["backend_type"], "File")
+
+    def test_optional_device_snapshot_does_not_replace_a_good_pair(self):
+        self.vm.save(self.files)
+        original = self.state.read_bytes(), self.image.read_bytes()
+        self.vm.devices.put("entropy", None, {}, 128)
+        self.vm.worker.payload = b"unrestorable"
+        with self.assertRaisesRegex(ValueError, "virtio devices"):
+            self.vm.save(self.files)
+        self.assertEqual((self.state.read_bytes(), self.image.read_bytes()), original)
 
     def test_mixed_pair_or_invalid_backend(self):
         self.vm.save(self.files)
@@ -112,13 +122,18 @@ class Snapshots(unittest.TestCase):
 
     def test_private_metadata_and_cross_directory_rename(self):
         self.vm.boot = {"kernel_image_path": "kernel-name"}
+        self.vm.mmds = {"private": "metadata-never-saved"}
+        self.vm.logger = {"log_path": "local-log-name"}
         other = self.root / "other"
         other.mkdir()
         self.vm.save(dict(self.files, mem_file_path=str(other / "image")))
         self.assertEqual((other / "image").read_bytes(), self.vm.worker.payload)
         state = self.state.read_text()
         self.assertNotIn(str(self.root), state)
-        self.assertNotIn("kernel-name", state)
+        self.assertEqual(json.loads(state)["boot-source"], self.vm.boot)
+        self.assertNotIn("metadata-never-saved", state)
+        self.assertNotIn("local-log-name", state)
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o600)
         self.assertEqual(json.loads(state)["format"], api.FORMAT)
 
     def test_failed_worker_start_leaves_instance_fresh(self):

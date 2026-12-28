@@ -1,6 +1,9 @@
 // One KVM vCPU and one control pipe. x86 uses a persistent copy worker.
 // The ARM monitor forks only when the vCPU is stopped and no helpers exist.
 #include "store.hpp"
+#ifdef TACHYON_API
+#include "../src/api_devices.hpp"
+#endif
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
@@ -390,8 +393,17 @@ int main(int argc, char** argv) try {
     Machine vm(ram.data);
     if (!boot) load_image(snap.path, snap.saved, ram, &loader);
 #endif
+#ifdef TACHYON_API
+    ApiDevices devices(vm, ram.data);
+    vm.devices = &devices;
+#endif
     if (boot) {
+#ifdef TACHYON_API
+        const auto line = ApiDevices::boot_args(argv[5]);
+        auto info = load_guest(ram.data, argv[3], argv[4], line.c_str());
+#else
         auto info = load_guest(ram.data, argv[3], argv[4], argv[5]);
+#endif
         vm.boot(info.pc, info.params);
     } else {
         vm.restore(snap.saved);
@@ -407,6 +419,9 @@ int main(int argc, char** argv) try {
     for (;;) {
         snap.reap(false);
         if (!paused && !pending()) {
+#ifdef TACHYON_API
+            if (devices.needs_poll()) devices.poll();
+#endif
             const bool ready = run_guest(vm);
 #ifdef __x86_64__
             // The guest signals readiness with SOH on its UART. Defer the
@@ -449,6 +464,10 @@ int main(int argc, char** argv) try {
             continue;
         } else if (op == 'p' || op == 's' || op == 'w' || op == 'f') vm.send(op);
 #ifdef TACHYON_API
+        else if (op == 'D') {
+            send_device_response(reply, devices.control(read_device_request()));
+            continue;
+        }
         else if (op == 'T') {
             // Consume the whole frame even if the sender must retry later.
             const auto byte = static_cast<unsigned char>(command(true));

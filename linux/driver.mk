@@ -32,8 +32,10 @@ build/linux:
 build/linux/tachyonvm: $(KVM_SOURCES) $(KVM_HEADERS) $(KVM_FTLC) linux/driver.mk | build/linux
 	$(KVM_FTLC) $(KVM_FLAGS) $(KVM_SOURCES) -o $@
 
-build/linux/tachyonvm-api-worker: $(KVM_SOURCES) $(KVM_HEADERS) $(KVM_FTLC) linux/driver.mk | build/linux
-	$(KVM_FTLC) $(KVM_FLAGS) -DTACHYON_API $(KVM_SOURCES) -o $@
+API_DEVICES = src/api_devices.cpp src/virtio.cpp src/memory_devices.cpp src/network_devices.cpp src/vsock.cpp
+API_HEADERS = src/api_devices.hpp src/virtio.hpp src/memory_devices.hpp src/network_devices.hpp src/vsock.hpp src/power.hpp linux/keyboard.hpp
+build/linux/tachyonvm-api-worker: $(API_DEVICES) $(API_HEADERS) $(KVM_SOURCES) $(KVM_HEADERS) $(KVM_FTLC) linux/driver.mk | build/linux
+	$(KVM_FTLC) $(KVM_FLAGS) -DTACHYON_API $(KVM_SOURCES) $(API_DEVICES) -o $@
 
 build/linux/test-codec: tests/codec.cpp src/codec.hpp src/shared.hpp $(KVM_FTLC) | build/linux
 	$(KVM_FTLC) $(KVM_FLAGS) -Isrc tests/codec.cpp -o $@
@@ -45,6 +47,15 @@ guest:
 	linux/assets.sh
 kvm-assets: guest
 	linux/baselines.sh
+.PHONY: api-compare api-network-test
+api-compare: api kvm-assets
+	python3 -B tests/api_compare.py
+
+api-network-test: api guest
+	@test -n "$(TAP)" || { echo 'Specify TAP for an isolated, preconfigured test interface'; exit 1; }
+	tests/api_net.sh
+	python3 -B tests/api_net_guest.py "$(TAP)"
+
 kvm-check:
 	python3 linux/check.py
 

@@ -153,4 +153,4 @@ The private invocation is `tachyonvm CHECKPOINT ACK_FD [KERNEL INITRD BOOT_ARGS]
 | `M` | Return the restore mode as `F` for KVM lazy or `E` for eager after the acknowledgement |
 | `Q` or EOF | Shut down the monitor |
 
-This is a snapshot benchmark monitor. The Linux port provides an initramfs and UART. The Apple disk, network, HTTP and startup experiments remain separate. The format checks layout and bounds. It has no payload checksum or authentication, so same-size data corruption requires a separate integrity check. It is intended for trusted checkpoints on the same host.
+This native benchmark monitor provides an initramfs and UART. The [separate API worker](../scripts/firecracker.md) also supports virtio devices and a root disk. The Apple disk, network, HTTP and startup benchmarks remain separate. The snapshot format checks layout and bounds. It has no payload checksum or authentication, so same-size data corruption requires a separate integrity check. It is intended for trusted checkpoints on the same host.

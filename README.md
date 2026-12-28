@@ -2,7 +2,7 @@
 
 A **tachyon** is a hypothetical particle that travels faster than light in a vacuum.
 
-TachyonVM is a C++ microVM monitor for Linux KVM and Apple silicon. It can save a running Linux guest and restore it in a fresh process. The [Linux build](linux/README.md) uses FTLC. TachyonVM is [MIT licensed](LICENSE) and supports [Firecracker lifecycle requests](#firecracker-api) over a Unix socket.
+TachyonVM is a C++ microVM monitor for Linux KVM and Apple silicon. It can save a running Linux guest and restore it in a fresh process. The [Linux build](linux/README.md) uses FTLC. TachyonVM is [MIT licensed](LICENSE) and supports [Firecracker lifecycle and device requests](#firecracker-api) over a Unix socket.
 
 ## Sandbox speed comparison
 
@@ -234,9 +234,11 @@ echo "$run_dir/vm.sock"
 python3 -B scripts/firecracker.py --api-sock "$run_dir/vm.sock" --id demo
 ```
 
-The optional server uses Python 3.9+ and its standard library. A separate C++ worker runs the guest and handles snapshots. It supports a **single vCPU, 512 MiB, an initramfs and a serial console**. Clients can configure, start, pause, resume, save and restore that machine. The [API guide](scripts/firecracker.md) includes a complete curl example and the supported routes.
+TachyonVM implements the same **36 of 45 Firecracker v1.19 method and path combinations** as [BloodVM 0.1.0](https://github.com/Deepam02/bloodvm/blob/da15244a9f85af3a433de4ce1bbb3e2601c53dc9/vmm/api/request.blood). Individual settings and response bodies still differ. See the [three-way comparison](results/linux/api.md) and the [API guide](scripts/firecracker.md) for exact requests, examples and limits.
 
-Use TachyonVM snapshot pairs with the same build and architecture. Firecracker binary snapshots, differential snapshots, virtio drives, TAP interfaces, vsock and balloon devices are unsupported. The server returns a JSON error for unsupported requests. Keep the socket in a private directory and use trusted inputs.
+The optional HTTP server uses Python 3.9+ and its standard library. A native C++ worker runs one vCPU with 64–512 MiB of base memory. It provides block drives, persistent memory, entropy, vsock, ballooning and memory hotplug. Linux also supports TAP networking with guest MMDS V1 and V2. Run `make api-device-test` to exercise the devices from Linux inside the VM.
+
+**Snapshots currently require a VM with no optional virtio devices.** Use Full snapshot pairs with the same TachyonVM build and architecture. Firecracker binary snapshots and differential saves are unsupported. Keep the socket and snapshots private and use trusted inputs.
 
 The default native targets build separately. Both Linux native executables were rebuilt and matched the [existing checksums](results/linux/builds.sha256) byte for byte. The HTTP path has its own process startup and request overhead. The timing tables above measure the native path.
 

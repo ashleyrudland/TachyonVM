@@ -94,12 +94,21 @@ def main():
         root = Path(tmp)
         first, second = root / "first", root / "second"
         with server(root / "boot.sock") as vm:
+            metrics = root / "metrics"
+            vm.call(wire.request("/metrics", metrics_path=str(metrics), emit_id=True, properties={"run": "smoke"}))
             vm.call(wire.request("/machine-config", vcpu_count=1, mem_size_mib=512, track_dirty_pages=True))
             vm.call(wire.request("/boot-source", kernel_image_path=str(ASSETS / "Image"),
                                  initrd_path=str(ASSETS / "restored.cpio"), boot_args=wire.ARGS))
             vm.call(wire.request("/actions", action_type="InstanceStart"))
             vm.serial()
             vm.state("Running")
+            for _ in range(2):
+                vm.call(wire.request("/actions", action_type="FlushMetrics"))
+            first_metrics, second_metrics = map(json.loads, metrics.read_text().splitlines())
+            if (first_metrics["id"] != "demo" or first_metrics["properties"] != {"run": "smoke"} or
+                    first_metrics["utc_timestamp_ms"] <= 0 or
+                    second_metrics["tachyonvm"]["api_requests"] != first_metrics["tachyonvm"]["api_requests"] + 1):
+                raise RuntimeError("Unexpected metrics output")
             vm.ping()
             vm.ping(b"Q")  # A UART payload must not shut down the worker.
             vm.ping(b"\0")

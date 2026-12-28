@@ -2,6 +2,9 @@
 // and migration order follow BloodVM's KVM backend (MIT, see LICENSES).
 #if defined(__linux__) && defined(__aarch64__)
 #include "arm.hpp"
+#ifdef TACHYON_API
+#include "../src/api_devices.hpp"
+#endif
 
 #include <cerrno>
 #include <cstddef>
@@ -175,6 +178,9 @@ void Machine::save(CpuState& s) {
     std::memset(&s, 0, sizeof(s));
     s.format = Format;
     s.serial = uart_;
+#ifdef TACHYON_API
+    s.power = power;
+#endif
     KVM(cpu_, KVM_GET_MP_STATE, &s.mp);
     KVM(cpu_, KVM_GET_VCPU_EVENTS, &s.events);
     RegisterList list(cpu_);
@@ -208,6 +214,11 @@ void Machine::restore(const CpuState& s) {
     KVM(cpu_, KVM_SET_MP_STATE, &s.mp);
     transfer_gic(gic_, true, s);
     uart_ = s.serial;
+#ifdef TACHYON_API
+    require(s.power.valid(), "invalid power button state");
+    power = s.power;
+    if (devices) devices->sync_power();
+#endif
     // Restore virtual and physical time last, freezing the offline interval.
     for (unsigned i = 0; i < s.words;) {
         auto id = s.registers[i++];
@@ -238,6 +249,11 @@ int Machine::run() {
         switch (run_->exit_reason) {
         case KVM_EXIT_MMIO: {
             io_pending_ = true;
+#ifdef TACHYON_API
+            auto& mmio = run_->mmio;
+            if (devices && devices->access(mmio.phys_addr, mmio.data, mmio.len, mmio.is_write))
+                break;
+#endif
             const auto offset = run_->mmio.phys_addr - UartBase;
             require(offset < 8 && run_->mmio.len == 1, "unexpected ARM MMIO exit");
             if (run_->mmio.is_write) {

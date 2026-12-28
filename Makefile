@@ -28,8 +28,10 @@ build/tachyonvm: $(DRIVER) src/hvf.hpp src/boot.hpp src/shared.hpp scripts/hyper
 	$(CXX) $(CXXFLAGS) $(DRIVER) -framework Hypervisor -o $@
 	codesign -s - -f --entitlements scripts/hypervisor.entitlements $@
 
-build/tachyonvm-api-worker: $(DRIVER) src/hvf.hpp src/boot.hpp src/shared.hpp scripts/hypervisor.entitlements | build
-	$(CXX) $(CXXFLAGS) -DTACHYON_API $(DRIVER) -framework Hypervisor -o $@
+API_DEVICES = src/api_devices.cpp src/virtio.cpp src/memory_devices.cpp src/network_devices.cpp src/vsock.cpp
+API_HEADERS = src/api_devices.hpp src/virtio.hpp src/memory_devices.hpp src/network_devices.hpp src/vsock.hpp src/power.hpp
+build/tachyonvm-api-worker: $(API_DEVICES) $(API_HEADERS) $(DRIVER) src/hvf.hpp src/boot.hpp src/shared.hpp scripts/hypervisor.entitlements | build
+	$(CXX) $(CXXFLAGS) -DTACHYON_API $(DRIVER) $(API_DEVICES) -framework Hypervisor -o $@
 	codesign -s - -f --entitlements scripts/hypervisor.entitlements $@
 
 guest:
@@ -93,3 +95,18 @@ api-test:
 
 api-guest-test: api guest
 	python3 -B tests/api_guest.py
+
+.PHONY: api-unit-test api-device-test
+API_COMPILER = $(if $(KVM_FTLC),$(KVM_FTLC) $(KVM_FLAGS),$(FTLC) $(FTLFLAGS)) -Isrc
+api-unit-test: $(if $(KVM_FTLC),$(KVM_FTLC),$(FTLC_PATH))
+	mkdir -p build
+	$(API_COMPILER) -DTACHYON_VSOCK_TEST tests/virtio.cpp src/virtio.cpp src/vsock.cpp -o build/test-virtio
+	$(API_COMPILER) tests/memory_devices.cpp src/virtio.cpp src/memory_devices.cpp -o build/test-memory-devices
+	$(API_COMPILER) tests/network_devices.cpp src/virtio.cpp src/network_devices.cpp -o build/test-network-devices
+	@d=$$(mktemp -d /tmp/tachyon.XXXXXXXX) || exit 1; trap 'rm -rf "$$d"' EXIT; build/test-virtio "$$d/a" "$$d/b"
+	build/test-memory-devices
+	build/test-network-devices
+
+api-device-test: api guest
+	tests/api_devices.sh
+	python3 -B tests/api_devices_guest.py

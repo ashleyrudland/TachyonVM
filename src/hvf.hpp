@@ -2,6 +2,10 @@
 
 #include <cstdint>
 
+#ifdef TACHYON_API
+#include "power.hpp"
+#endif
+
 namespace tachyon {
 
 inline constexpr uint64_t RamBase = 0x80000000, GicDist = 0x3fff0000;
@@ -32,6 +36,9 @@ struct CpuState {
     alignas(16) uint8_t simd[32][16];
     SerialState serial;
     uint64_t distributor[1422], redistributor[14];
+#ifdef TACHYON_API
+    PowerButton power;
+#endif
 };
 static_assert(sizeof(CpuState) <= 16 * 1024);
 
@@ -49,6 +56,8 @@ public:
     void kick();   // Only this method can be called from another thread.
     void send(unsigned char ch);
 #ifdef TACHYON_API
+    PowerButton power;
+    class ApiDevices* devices = nullptr;
     bool can_send() const { return uart_.count < sizeof(uart_.fifo); }
 #endif
 

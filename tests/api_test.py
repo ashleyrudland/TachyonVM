@@ -96,7 +96,7 @@ class ApiTests(unittest.TestCase):
         config = self.request("GET", "/machine-config")
         self.assertIs(config["track_dirty_pages"], True)
         self.assertEqual((config["vcpu_count"], config["mem_size_mib"]), (1, 512))
-        for patch in ({"vcpu_count": 2}, {"vcpu_count": True}, {"mem_size_mib": 128},
+        for patch in ({"vcpu_count": 2}, {"vcpu_count": True}, {"mem_size_mib": 63},
                       {"mem_size_mib": 512.0}, {"smt": True}, {"huge_pages": "2M"},
                       {"track_dirty_pages": 1}, {"unknown": 1}):
             with self.subTest(patch=patch):
@@ -119,7 +119,7 @@ class ApiTests(unittest.TestCase):
     def test_invalid_json_does_not_mutate_or_break_keepalive(self):
         self.request("PUT", "/mmds", {"key": "original"})
         for body in (b"", b"{", b"[]", b"null", b'{"x":"\xff"}', b'{"x":NaN}', b'{"x":Infinity}',
-                     b'{"x":1,"x":2}', b'{"obj":{"k":1,"k":2}}', b"{}{}"):
+                     b'{"x":1,"x":2}', b'{"obj":{"k":1,"k":2}}', b"{}{}", br'{"x":"\ud800"}'):
             with self.subTest(body=body):
                 self.request("PUT", "/mmds", body, 400)
                 self.assertEqual(self.request("GET", "/mmds"), {"key": "original"})
@@ -190,15 +190,10 @@ class ApiTests(unittest.TestCase):
         self.request("PUT", "/metrics", config)
         self.request("PUT", "/metrics", config, 400)
         saved = self.request("GET", "/vm/config")
-        self.assertEqual((saved["logger"], saved["metrics"]), (logger, config))
-        self.request("PUT", "/actions", flush)
-        self.request("PUT", "/actions", {"action_type": "Unknown"}, 400)
-        self.request("PUT", "/actions", flush)
-        first, second = map(json.loads, metrics.read_text().splitlines())
-        self.assertEqual((first["id"], first["properties"]), ("demo", config["properties"]))
-        self.assertGreater(first["utc_timestamp_ms"], 0)
-        for key, delta in (("api_requests", 2), ("api_errors", 1)):
-            self.assertEqual(second["tachyonvm"][key] - first["tachyonvm"][key], delta)
+        self.assertEqual((saved["logger"], saved["metrics"]), (None, None))
+        # Both upstream monitors reject FlushMetrics before InstanceStart.
+        self.request("PUT", "/actions", flush, 400)
+        self.assertEqual(metrics.read_bytes(), b"")
         self.assertIn("Info firecracker.py GET /vm/config 200", log.read_text())
         self.assertIn("Error firecracker.py PUT /actions 400", log.read_text())
 

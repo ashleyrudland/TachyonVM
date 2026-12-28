@@ -1,6 +1,10 @@
 // Single-vCPU Linux test monitor. This process alone links Apple's framework.
 // The FTLC worker and this monitor map the same unlinked POSIX memory object.
 #include "boot.hpp"
+#ifdef TACHYON_API
+#include "api_devices.hpp"
+#include <poll.h>
+#endif
 #include "hvf.hpp"
 #include "shared.hpp"
 #include <Hypervisor/Hypervisor.h>
@@ -201,7 +205,8 @@ class Monitor {
 #ifdef TACHYON_API
     const char* kernel;
     unsigned char serial_input{};
-    bool fifo_full{};
+    bool fifo_full{}, poll_devices{};
+    std::string device_request, device_response;
 #else
     static constexpr const char* kernel = ".assets/Image";
 #endif
@@ -276,11 +281,19 @@ class Monitor {
         if (!image) { store.start('L'); store.finish(); }
         Machine vm(store.shm->ram);
         machine = &vm;
+#ifdef TACHYON_API
+        ApiDevices devices(vm, store.shm->ram);
+        vm.devices = &devices;
+        poll_devices = devices.needs_poll();
+#endif
         start(vm, image, args);
         completed.release();
         for (;;) {
             if (paused) request.acquire();
             else if (!request.try_acquire()) {
+#ifdef TACHYON_API
+                if (poll_devices) devices.poll();
+#endif
                 int ch = vm.run();
                 require(ch != -2, "guest shut down");
                 if (ch >= 0) send_byte(1, static_cast<char>(ch));
@@ -291,6 +304,10 @@ class Monitor {
             if (c == 'P') paused = true;
             else if (c == 'U') paused = false;
 #ifdef TACHYON_API
+            else if (c == 'D') {
+                device_response = devices.control(device_request);
+                poll_devices = devices.needs_poll();
+            }
             else if (c == 'T') {
                 fifo_full = !vm.can_send();
                 if (!fifo_full) vm.send(serial_input);
@@ -342,10 +359,25 @@ public:
         request.release();
         completed.acquire();
         send_byte(ack, 'K');
+#ifdef TACHYON_API
+        bool running = start_op != 'H';
+#endif
         for (;;) {
+#ifdef TACHYON_API
+            if (running && poll_devices) {
+                pollfd input{0, POLLIN, 0};
+                const int n = poll(&input, 1, 5);
+                if (!n) { machine->kick(); continue; }
+                if (n < 0 && errno == EINTR) continue;
+                require(n > 0, "device poll failed");
+            }
+#endif
             char c = receive(0);
             if (!c) c = 'Q';
 #ifdef TACHYON_API
+            if (c == 'P') running = false;
+            if (c == 'U') running = true;
+            if (c == 'D') device_request = read_device_request();
             if (c == 'T') {
                 // NUL is a valid payload and must be distinguished from EOF.
                 ssize_t n;
@@ -359,6 +391,7 @@ public:
             while (!completed.try_acquire_for(2ms)) machine->kick();
             if (c == 'Q') { request.release(); break; }
 #ifdef TACHYON_API
+            if (c == 'D') { send_device_response(ack, device_response); continue; }
             if (c == 'S') store.finish();
             send_byte(ack, c == 'T' && fifo_full ? 'F' : 'K');
 #else

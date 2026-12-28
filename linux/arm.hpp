@@ -3,6 +3,10 @@
 #include "../src/boot.hpp"
 #include "uapi.hpp"
 
+#ifdef TACHYON_API
+#include "../src/power.hpp"
+#endif
+
 namespace tachyon {
 // The same board description as the Apple Hypervisor backend.
 inline constexpr uint64_t RamBase = 0x80000000, RamSize = 512ull << 20;
@@ -25,6 +29,9 @@ struct CpuState {
     uint32_t distributor[235], redistributor[16];
     uint64_t icc[15];
     uint64_t registers[7936];
+#ifdef TACHYON_API
+    PowerButton power;
+#endif
 };
 static_assert(sizeof(CpuState) <= 64 * 1024);
 
@@ -40,6 +47,8 @@ public:
     int run(); // UART byte, -1 on signal, -2 on shutdown or reset.
     void send(unsigned char);
 #ifdef TACHYON_API
+    PowerButton power;
+    class ApiDevices* devices = nullptr;
     bool can_send() const { return uart_.count < sizeof(uart_.fifo); }
 #endif
     int vm_fd() const { return vm_; }

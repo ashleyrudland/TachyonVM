@@ -1,4 +1,9 @@
 #include "boot.hpp"
+#ifdef TACHYON_API
+#include "api_devices.hpp"
+#include "power.hpp"
+#include <cstdio>
+#endif
 #if defined(__linux__) && defined(__aarch64__)
 #include "../linux/arm.hpp"
 #include <sys/random.h>
@@ -18,7 +23,9 @@
 namespace tachyon {
 namespace {
 constexpr uint64_t alignment = 2ULL << 20;
+#ifndef TACHYON_API
 constexpr uint64_t tree_offset = RamSize - alignment;
+#endif
 using Bytes = std::vector<uint8_t>;
 
 // Flattened device tree v17. All cells in the blob are big-endian.
@@ -97,13 +104,22 @@ Bytes describe(const char* args, uint32_t start, uint32_t end) {
 
     f.begin("memory@80200000");
     f.text("device_type", "memory");
+#ifdef TACHYON_API
+    f.cells("reg", {0, RamBase + alignment, 0, uint32_t(ApiDevices::memory_size() - alignment)});
+#else
     f.cells("reg", {0, RamBase + alignment, 0, RamSize - alignment});
+#endif
     f.end();
 
     f.begin("chosen");
     f.text("bootargs", args);
-    f.cells("linux,initrd-start", {0, start});
-    f.cells("linux,initrd-end", {0, end});
+#ifdef TACHYON_API
+    if (start != end)
+#endif
+    {
+        f.cells("linux,initrd-start", {0, start});
+        f.cells("linux,initrd-end", {0, end});
+    }
     Bytes seed(64);
 #if defined(__linux__) && defined(__aarch64__)
     if (getrandom(seed.data(), seed.size(), 0) != static_cast<ssize_t>(seed.size()))
@@ -143,6 +159,52 @@ Bytes describe(const char* args, uint32_t start, uint32_t end) {
     f.cells("clock-frequency", {24'000'000});
     f.cells("interrupts", {0, UartSpi - 32, 1}); // SPI 32, edge triggered
     f.end();
+#ifdef TACHYON_API
+    // PL061 is an AMBA peripheral, so its Linux driver needs an APB clock.
+    f.begin("apb-clock");
+    f.text("compatible", "fixed-clock");
+    f.cells("#clock-cells", {0});
+    f.cells("clock-frequency", {24'000'000});
+    f.cells("phandle", {2});
+    f.end();
+
+    char gpio_name[32];
+    std::snprintf(gpio_name, sizeof(gpio_name), "gpio@%x", PowerButton::Address);
+    f.begin(gpio_name);
+    Bytes gpio_compat;
+    string0(gpio_compat, "arm,pl061");
+    string0(gpio_compat, "arm,primecell");
+    f.prop("compatible", gpio_compat);
+    f.cells("reg", {0, PowerButton::Address, 0, 4096});
+    f.cells("clocks", {2});
+    f.text("clock-names", "apb_pclk");
+    f.cells("interrupts", {0, PowerButton::Irq - 32, 4});
+    f.prop("gpio-controller");
+    f.cells("#gpio-cells", {2});
+    f.cells("phandle", {3});
+    f.end();
+
+    f.begin("gpio-keys");
+    f.text("compatible", "gpio-keys");
+    f.begin("power");
+    f.text("label", "Power button");
+    f.cells("linux,code", {116}); // KEY_POWER
+    f.cells("gpios", {3, 0, 0});
+    f.end();
+    f.end();
+
+    for (unsigned i = 0; i < ApiDevices::count(); ++i) {
+        const uint32_t addr = ApiDevices::Base + i * ApiDevices::Stride;
+        char name[40];
+        std::snprintf(name, sizeof(name), "virtio_mmio@%x", addr);
+        f.begin(name);
+        f.text("compatible", "virtio,mmio");
+        f.cells("reg", {0, addr, 0, 4096});
+        f.cells("interrupts", {0, ApiDevices::irq(i) - 32, 4});
+        f.prop("dma-coherent");
+        f.end();
+    }
+#endif
 #ifdef TACHYON_IO
     f.begin("virtio_mmio@40004000");
     f.text("compatible", "virtio,mmio");
@@ -160,6 +222,9 @@ struct File {
     uint64_t size;
 
     explicit File(const char* path) : stream(path, std::ios::binary | std::ios::ate) {
+#ifdef TACHYON_API
+        if (!*path) { size = 0; return; } // A root disk can boot without an initrd.
+#endif
         if (!stream || stream.tellg() <= 0)
             throw std::runtime_error(std::string("Missing or empty guest file: ") + path);
         size = static_cast<uint64_t>(stream.tellg());
@@ -173,6 +238,9 @@ struct File {
 } // namespace
 
 Boot load_guest(void* ram, const char* kernel, const char* initrd, const char* args) {
+#ifdef TACHYON_API
+    const uint64_t tree_offset = ApiDevices::memory_size() - alignment;
+#endif
     File image(kernel), archive(initrd);
     std::array<uint8_t, 64> header;
     image.read(header.data(), header.size());
@@ -182,7 +250,11 @@ Boot load_guest(void* ram, const char* kernel, const char* initrd, const char* a
     std::memcpy(&text, header.data() + 8, sizeof text);
     std::memcpy(&occupied, header.data() + 16, sizeof occupied);
     if (occupied == 0) text = 0x80000; // Linux before 3.17
+#ifdef TACHYON_API
+    if (text >= alignment || archive.size > (tree_offset + alignment) / 2)
+#else
     if (text >= alignment || archive.size > RamSize / 2)
+#endif
         throw std::runtime_error("Invalid kernel offset or initrd size");
     const auto entry = alignment + text;
     const auto init = (tree_offset - archive.size) & ~0xffffULL;
@@ -194,6 +266,9 @@ Boot load_guest(void* ram, const char* kernel, const char* initrd, const char* a
     if (tree.size() > alignment) throw std::runtime_error("Device tree too large");
     auto memory = static_cast<uint8_t*>(ram);
     image.read(memory + entry, image.size);
+#ifdef TACHYON_API
+    if (archive.size)
+#endif
     archive.read(memory + init, archive.size);
     std::memcpy(memory + tree_offset, tree.data(), tree.size());
     return {RamBase + entry, RamBase + tree_offset, image.size, RamBase + init, archive.size, tree.size()};

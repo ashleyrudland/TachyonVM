@@ -1,5 +1,8 @@
 // ARM64 register selection and 16550 behaviour adapted from BloodVM (MIT).
 #include "hvf.hpp"
+#ifdef TACHYON_API
+#include "../src/api_devices.hpp"
+#endif
 
 #include <Hypervisor/Hypervisor.h>
 #include <mach/mach_time.h>
@@ -160,6 +163,9 @@ void Machine::save(CpuState& s) {
         HV(hv_gic_get_redistributor_reg(id_, hv_gic_redistributor_reg_t(reg), &s.redistributor[i]));
     });
     s.serial = uart_;
+#ifdef TACHYON_API
+    s.power = power;
+#endif
 }
 
 void Machine::restore(const CpuState& s) {
@@ -183,6 +189,11 @@ void Machine::restore(const CpuState& s) {
     for (unsigned i = 0; i < std::size(icc_regs); i++)
         HV(hv_gic_set_icc_reg(id_, icc_regs[i], s.icc[i]));
     uart_ = s.serial;
+#ifdef TACHYON_API
+    if (!s.power.valid()) throw std::runtime_error("invalid power button state");
+    power = s.power;
+    if (devices) devices->sync_power();
+#endif
     // Restore freezes the virtual clock across the clone's offline interval.
     // The original running VM never has its counter adjusted during a snapshot.
     HV(hv_vcpu_set_vtimer_offset(id_, s.offset + mach_absolute_time() - s.ticks));
@@ -284,6 +295,19 @@ int Machine::run() {
                 write_fault(addr, opaque);
                 continue;  // retry the trapped instruction
             }
+#ifdef TACHYON_API
+            if (devices && (esr & (1u << 24)) && addr - ApiDevices::Base <
+                    ApiDevices::Stride * ApiDevices::Max) {
+                const unsigned rt = (esr >> 16) & 31;
+                const unsigned len = 1u << ((esr >> 22) & 3);
+                uint64_t value = store && rt != 31 ? read(hv_reg_t(rt)) : 0;
+                if (devices->access(addr, &value, len, store)) {
+                    if (!store && rt != 31) HV(hv_vcpu_set_reg(id_, hv_reg_t(rt), value));
+                    skip();
+                    continue;
+                }
+            }
+#endif
 #ifdef TACHYON_IO
             // Loads hit the device's read-only register page directly.
             if (store && addr - DeviceBase < 4096 && device_store &&
