@@ -163,7 +163,8 @@ void serve(Instance& vm, Listener& server) {
         pollfd fds[Max+3]{};
         fds[0] = {server.fd.fd,POLLIN,0};
         fds[1] = {console && running && !retry ? 0 : -1,POLLIN,0};
-        fds[2] = {vm.worker ? vm.worker->reply_fd.fd : -1,0,0};
+        Worker* observed = vm.worker ? vm.worker.get() : vm.standby.get();
+        fds[2] = {observed ? observed->reply_fd.fd : -1,0,0};
         for (int i = 0; i < Max; ++i) {
             auto& c = clients[i];
             fds[i+3] = {c.fd,short(c.output.empty() ? POLLIN : POLLOUT),0};
@@ -171,7 +172,10 @@ void serve(Instance& vm, Listener& server) {
         auto n = poll(fds,Max+3,retry ? 1 : 1000);
         if (n < 0 && errno==EINTR) continue;
         syscheck(n >= 0,"poll");
-        if (stopped || fds[2].revents) break;
+        if (stopped || (vm.worker && fds[2].revents)) break;
+        // A speculative worker can fail to open KVM. Reap it even if no
+        // client ever connects, and let a later boot retry ordinary setup.
+        if (fds[2].revents) vm.standby.reset();
         for (int i = 0; i < Max; ++i) clients[i].ready(vm,fds[i+3].revents);
         if (fds[0].revents & POLLIN) {
             int fd = accept(server.fd.fd,nullptr,nullptr);

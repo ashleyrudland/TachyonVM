@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import stat
 import subprocess
@@ -59,6 +60,23 @@ class ApiTests(unittest.TestCase):
                 if self.proc.poll() is not None or time.monotonic() >= deadline:
                     self.fail("API server did not start")
                 time.sleep(0.01)
+
+    @unittest.skipUnless(sys.platform == "linux" and os.uname().machine == "x86_64"
+                         and os.access("/dev/kvm", os.R_OK | os.W_OK)
+                         and API.with_name("tachyonvm-api-worker").exists()
+                         and "TACHYON_NO_STANDBY" not in os.environ, "x86 KVM worker required")
+    def test_standby_exit_before_configuration(self):
+        children = Path(f"/proc/{self.proc.pid}/task/{self.proc.pid}/children")
+        deadline = time.monotonic() + 5
+        while not (pids := children.read_text().split()) and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(len(pids), 1)
+        os.kill(int(pids[0]), signal.SIGKILL)
+        while children.read_text().strip() and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertFalse(children.read_text().strip(), "Failed standby was not reaped")
+        self.sock.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        self.assertEqual(self.response(self.sock, 200)["state"], "Not started")
 
     def response(self, sock, status):
         with http.client.HTTPResponse(sock) as response:
