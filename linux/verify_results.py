@@ -5,9 +5,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 if __package__:
-    from . import gap_probe, regression, report, restore_series, restore_trio, save_series
+    from . import gap_probe, http_report, regression, report, restore_series, restore_trio, save_series
 else:
     import gap_probe
+    import http_report
     import regression
     import report
     import restore_series
@@ -57,6 +58,28 @@ def verify(directory):
     data = {name: json.loads((directory / (name + ".json")).read_text()) for name in files}
     main, prior = data["results"], data["prior"]
     env = main["environment"]
+    http = json.loads((directory / "http.json").read_text())
+    table("http", http_report.render(http))
+    for name in ("bloodvm", "firecracker"):
+        require(http["sha256"][name] == env["binaries_sha256"][name], f"Unexpected HTTP baseline {name}")
+    for name, digest in env["assets_sha256"].items():
+        require(http["sha256"][name] == digest, f"Unexpected HTTP guest asset {name}")
+    measured = [http["sha256"][name] + "  " + name + "-x86_64"
+                for name in ("tachyonvm-api", "tachyonvm-api-worker")]
+    require((directory / "http-builds.sha256").read_text().splitlines() == measured,
+            "Unverified HTTP executable")
+    require(http["config"] == dict(idle_rounds=4, live_rounds=20, rates=[0, 5, -1], runs=15,
+                                   repeats=1, prepared=True, filesystem="tmpfs", vcpus=1, mib=512),
+            "Unexpected published HTTP workload or trial count")
+    repeat = json.loads((directory / "http-repeat.json").read_text())
+    table("http-repeat", http_report.render(repeat))
+    require(repeat["config"] == dict(http["config"], live_rounds=0, prepared=False),
+            "Unexpected repeat workload")
+    require(repeat["sha256"] == {**http["sha256"], "tachyonvm-api": repeat["sha256"]["tachyonvm-api"]},
+            "Different worker, baseline or guest assets in the repeat")
+    server = repeat["sha256"]["tachyonvm-api"] + "  tachyonvm-api-x86_64"
+    require(server in (directory / "api-server-builds.sha256").read_text().splitlines(),
+            "Unverified repeat server")
     group = report.publication_group(main)
     if group:
         require(env["userfaultfd_access"] is False, "Unexpected userfaultfd access")
@@ -95,7 +118,7 @@ def verify(directory):
         require(computed == doc, f"{name}: stale derived statistics")
         table(name, module.markdown(computed))
     status = "archived privilege flags" if group else "process credentials"
-    print(f"Verified seven reports, paired intervals, guest and monitor hashes, and {status}.")
+    print(f"Verified nine reports, paired intervals, guest and monitor hashes, and {status}.")
 
 
 if __name__ == "__main__":

@@ -115,7 +115,7 @@ The guest needs the corresponding virtio-mmio drivers. After boot, send `request
 
 - Use at most 16 optional devices. Block devices require regular files in 512-byte multiples. The worker supports a single queue, 512-byte sectors, `Unsafe` or `Writeback` caching, and no discard. Persistent memory requires 2 MiB multiples up to 2 GiB per file.
 - A root disk or root pmem device can supply the filesystem instead of an initrd. Include the filesystem and device drivers in the kernel when booting without an initrd.
-- The base memory setting controls the RAM advertised to the guest. The worker still reserves a 512 MiB backing range. Memory hotplug adds up to 2 GiB with a default 2 MiB block and 128 MiB slot. The guest must bring the new memory online.
+- The x86 API exposes secondary CPUs and virtio devices through ACPI. With `acpi=off`, Linux needs legacy MP parsing and virtio-mmio command-line support. The base memory setting controls the RAM advertised to the guest. The worker still reserves a 512 MiB backing range. Memory hotplug adds up to 2 GiB with a default 2 MiB block and 128 MiB slot. The guest must bring the new memory online.
 - On Linux, use a TAP already accessible to the monitor. The server does not configure host networking. Guest MMDS supports up to 32 connections and 256 cached V2 tokens per eligible interface, with a 16 KiB request header limit. Keep metadata and host sockets private.
 
 ## Snapshots and attached devices
@@ -131,8 +131,8 @@ Pause the VM before saving. The worker stops every vCPU, completes pending I/O, 
 
 The Linux API also accepts [BloodVM's two extra requests](https://github.com/Deepam02/bloodvm/blob/da15244a9f85af3a433de4ce1bbb3e2601c53dc9/docs/architecture.md). These are outside the Firecracker operation count.
 
-1. Set `track_dirty_pages` to true before boot or on load. While the guest runs, send `PUT /snapshot/prepare` with `{"mem_file_path":"ram"}`. Use a fresh regular-file path. The initial copy runs alongside the guest. This file is incomplete until the next step.
-2. Pause, then send `PUT /snapshot/create` with `{"snapshot_type":"Diff","mem_file_path":"ram","snapshot_path":"state"}`. The worker requires the prepared inode. It compares 128 KiB blocks while stopped, rewrites changed blocks, saves the final CPU and device state and completes a standalone snapshot. The sparse, fixed-offset memory file reserves a 512 MiB logical RAM range. A prepared image can be completed once. Copy any disks before resuming.
+1. Set `track_dirty_pages` to true before boot or on load. While the guest runs, send `PUT /snapshot/prepare` with `{"mem_file_path":"ram"}`. Use a fresh regular-file path. The initial copy runs alongside the guest. This file is incomplete until the next step. Keep it private and leave its contents and metadata untouched until completion. The worker checks the inode, size and header. An mtime change forces a full comparison on the fast path, but timestamps cannot detect every external edit.
+2. Pause, then send `PUT /snapshot/create` with `{"snapshot_type":"Diff","mem_file_path":"ram","snapshot_path":"state"}`. The worker requires the prepared inode. On x86-64 without optional devices, KVM dirty logging tracks changes during the running copy. The worker copies dirty pages again before pausing, then writes the last changes and CPU state while stopped. On ARM64, with attached devices, or when the fast path is unavailable, it compares stopped RAM in 128 KiB blocks to include device writes. Both paths produce a standalone snapshot. The sparse, fixed-offset memory file reserves a 512 MiB logical RAM range. A prepared image can be completed once. Copy any disks before resuming.
 3. After a restore, send `PUT /snapshot/working-set` with `{"path":"pages"}` to a new path. Supply `"working_set_path":"pages"` in a future load to prefault those ranges. This optional profile records the host memory footprint, which may include decoded and huge pages the guest never touched. A nonempty valid profile waits for RAM reconstruction. Missing or malformed hints are ignored.
 
 ## Isolation and trust
@@ -149,7 +149,7 @@ There is no production jailer, namespace setup or tenant resource management. Th
 
 - The 36 implemented Firecracker operations cover a subset of each API's settings. Huge pages, SMT, custom CPU templates, PCI passthrough, enclaves, shared memory and userfaultfd backends are unsupported. Error strings and metrics can differ.
 - Use version 2 checkpoint pairs from the same TachyonVM build and architecture. The older Python frontend's files, Firecracker snapshots and BloodVM snapshots are incompatible. Differential saves require the Linux preparation step above.
-- The [HTTP timings](../results/api-timing.md) cover the single-vCPU common workload on Apple silicon. The [Linux benchmark tables](../results/linux/summary.md) measure the separate native control protocol.
+- The [x86 HTTP comparison](../results/linux/http.md) uses the same HTTP requests for all monitors. The [Apple silicon timing check](../results/api-timing.md) compares the C++ and Python frontends. The [older Linux tables](../results/linux/summary.md) measure the separate native control protocol.
 
 ## Tests
 

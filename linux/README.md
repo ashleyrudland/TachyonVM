@@ -2,7 +2,7 @@
 
 The C++23 benchmark monitor boots a single-vCPU, 512 MiB Linux guest, exposes its serial console and saves full, standalone checkpoints. FTLC 0.4.28 compiles the complete Linux executable, including the KVM driver, codec and restore path. The build needs the host Linux userspace headers. The [C++ API build](../scripts/firecracker.md) adds 1–8 vCPUs, virtio devices, device checkpoints and Linux worker restrictions. The [x86-64 backend](kvm.cpp) loads an ELF kernel. The [ARM64 backend](arm.cpp) loads an uncompressed Image with a device tree and a virtual GICv3.
 
-[Three-way results](../results/linux/summary.md) · [Raw measurements](../results/linux/results.json) · [ARM64 verification](../results/linux/arm64-functional.log) · [Remote runner](remote.md)
+[HTTP comparison](../results/linux/http.md) · [HTTP samples](../results/linux/http.json) · [Native benchmark](../results/linux/summary.md) · [ARM64 verification](../results/linux/arm64-functional.log) · [Remote runner](remote.md)
 
 ## Which route to use
 
@@ -31,6 +31,25 @@ The first run downloads checksum-pinned tools and images. The measured run used 
 
 `make test` exercises the page codec, complete checkpoint files, overwrites, invalid inputs and controller logic without requiring KVM. `make kvm-compare` adds real guest boots, fresh-process restores and comparison runs. The [remote instructions](remote.md) cover Windows, macOS and Linux clients.
 
+### Compare all three HTTP APIs
+
+Use the same x86-64 Linux KVM host for all trials. The [HTTP harness](http_bench.py) launches the native C++ server, BloodVM 0.1.0 and Firecracker 1.19.0 with identical Unix socket arguments. Use a filesystem with at least 4 GiB free on top of the memory needed for the guests. All three use a local tmpfs for the published results. Run under an ordinary account with KVM access, no effective capabilities, `vm.unprivileged_userfaultfd=0` and no access to `/dev/userfaultfd`.
+
+```sh
+make kvm-check api kvm-assets
+python3 -B linux/http_bench.py --idle-rounds 4 --runs 15 --live-rounds 20 --repeats 1 --prepared --dir /dev/shm --output build/linux/http.json
+python3 -B linux/http_report.py build/linux/http.json --output build/linux/http.md
+python3 -B linux/http_report.py results/linux/http.json --check results/linux/http.md
+```
+
+Each round rotates the starting monitor. The harness measures 60 fresh and 60 overwrite Full snapshots per monitor, then 60 restores per monitor with a new server for every load. A serial ping is queued and the load request is sent immediately after connecting. The first guest reply demonstrates guest execution. The API acknowledgement may come earlier. Separate launch timings include process startup. CPU time includes workers through shutdown. One guest vCPU does not limit host parallelism. TachyonVM can run snapshot helpers on other CPUs in its allowed affinity mask.
+
+The busy workload uses 20 new guests per mode and write rate. Each saves twice. The clock covers pause, Full save and resume. A second comparison adds pre-copy before the pause and Diff completion for TachyonVM and BloodVM. Firecracker has no prepare endpoint. On every guest, a fresh process reloads the last save and checks the guest clock. Missing guest pause reports remain missing. They are never imputed as zero. The [full report](../results/linux/http.md) explains the scoring.
+
+The x86 API starts one worker when its socket begins listening. It creates a blank KVM board and can validate a requested snapshot concurrently with board setup. No snapshot file is read before the request. Set `TACHYON_NO_STANDBY=1` to defer worker creation until boot or load. The published HTTP runs use the default.
+
+The main run used commit `e7e6ada` and the [recorded server and worker](../results/linux/http-builds.sha256). The repeat at commit `1ab98b4` lets the server reap a failed standby worker before receiving a configuration. To repeat the idle trials on that build, use the same harness with `--idle-rounds 4 --runs 15 --live-rounds 0`, omitting `--prepared`. The commands below describe the separate native benchmark.
+
 ### Check repeated restores
 
 The [checkpoint chain test](lifecycle_test.py) starts a busy guest, verifies live saves, replaces a live directory with a paused file and switches back. A new process restores the last checkpoint and repeats the cycle. A third process confirms the clock still advances, checks the order of queued replies and closes its input during one final save. Run it after installing the guest assets and building the monitor.
@@ -56,7 +75,7 @@ python3 linux/bench.py --tachyon "bin/tachyonvm-$(uname -m)" --dir /dev/shm \
 python3 linux/report.py --score build/linux/results.json --output build/linux/summary.md
 ```
 
-## What the comparison measures
+## What the native benchmark measures
 
 - Each comparison used a single Linux KVM host. The snapshots used tmpfs with a warm file cache. A sync on tmpfs provides no durability through host shutdown. The published data retains guest configuration and performance samples. Host configuration and account details have been removed.
 - The [assets script](assets.sh) builds BloodVM’s unmodified [busy](https://github.com/Deepam02/bloodvm/blob/da15244a9f85af3a433de4ce1bbb3e2601c53dc9/tests/guest/busy.c) and [restore](https://github.com/Deepam02/bloodvm/blob/da15244a9f85af3a433de4ce1bbb3e2601c53dc9/tests/guest/restored.c) programs with Zig 0.17.1. All three monitors use the same Linux 6.1.188 kernel, the same initrds, the same kernel arguments and the same memory size. The [baseline installer](baselines.sh) verifies official BloodVM 0.1.0 and Firecracker 1.19.0 release archives.

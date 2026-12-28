@@ -4,11 +4,111 @@ A **tachyon** is a hypothetical particle that travels faster than light in a vac
 
 TachyonVM is a C++ microVM monitor for Linux KVM and Apple silicon. It can save a running Linux guest and restore it in a fresh process. The [Linux build](linux/README.md) uses FTLC. TachyonVM is [MIT licensed](LICENSE) and supports [Firecracker lifecycle and device requests](#firecracker-api) over a Unix socket.
 
-Choose the build for your workload. The **benchmark monitor** is about 137 kB on Linux and runs a one-vCPU guest over a serial console. The **[C++ HTTP server and worker](#firecracker-api)** together are about 703 kB on ARM64 and 786 kB on x86-64. They support 1–8 vCPUs and snapshots with attached devices. Both builds are for trusted workloads. See [isolation and limits](scripts/firecracker.md#isolation-and-trust).
+Choose the build for your workload. The **benchmark monitor** is about 137 kB on Linux and runs a one-vCPU guest over a serial console. The **[C++ HTTP server and worker](#firecracker-api)** together are about 706 kB on ARM64 and 834 kB on x86-64. They support 1–8 vCPUs and snapshots with attached devices. Both builds are for trusted workloads. See [isolation and limits](scripts/firecracker.md#isolation-and-trust).
 
 ## Sandbox speed comparison
 
-### Time to first guest reply
+<!-- http:start -->
+### Same-host HTTP comparison
+
+Time from load request to first guest reply at p95, fastest first — **TachyonVM 15.00 ms**, **BloodVM 20.27 ms**, **Firecracker 20.34 ms**.
+
+TachyonVM led on **22 of 22 complete p95 timings** across all three monitors. Each used the same x86-64 Linux KVM host, one vCPU, 512 MiB of guest RAM, warm tmpfs storage and the Firecracker HTTP API over a Unix socket. The controller launched a new process for each of 60 restores per monitor and sent the load request immediately after connecting. The monitors ran without root, effective Linux capabilities or userfaultfd access.
+
+Each row is sorted from fastest to slowest in milliseconds. The p95 is the time at or below which 95% of the trials finished. CPU time includes helper threads and shutdown. It is excluded from the latency score.
+
+| Snapshots and restores · p95 | Fastest | Second | Third |
+|---|---:|---:|---:|
+| Fresh Full snapshot | **TachyonVM 14.847** | BloodVM 48.945 | Firecracker 271.398 |
+| Overwrite Full snapshot | **TachyonVM 18.186** | BloodVM 32.051 | Firecracker 99.816 |
+| API socket ready | **TachyonVM 0.743** | Firecracker 1.022 | BloodVM 1.300 |
+| Load acknowledgement | **TachyonVM 4.975** | Firecracker 5.248 | BloodVM 5.648 |
+| First guest reply | **TachyonVM 14.998** | BloodVM 20.271 | Firecracker 20.342 |
+| Launch to load acknowledgement | **TachyonVM 5.650** | Firecracker 6.152 | BloodVM 6.968 |
+| Launch to first guest reply | **TachyonVM 15.700** | Firecracker 21.248 | BloodVM 21.477 |
+| 800 scattered accesses | **TachyonVM 5.052** | Firecracker 45.178 | BloodVM 45.503 |
+| Write 16 MiB of used memory | **TachyonVM 3.772** | Firecracker 84.067 | BloodVM 85.437 |
+| Write 256 MiB of free memory | **TachyonVM 137.083** | BloodVM 185.156 | Firecracker 1,480.580 |
+| Restore sequence CPU | **TachyonVM 200.223** | BloodVM 339.919 | Firecracker 1,651.956 |
+
+Each write rate used 20 fresh guests per mode. Full snapshot elapsed time includes pause, save and resume. The guest gap is the largest interruption reported by the guest clock. At 20 samples, p95 is the second-largest observation.
+
+| Full snapshots · p95 | Fastest | Second | Third |
+|---|---:|---:|---:|
+| 0 writes/ms, first guest gap | **TachyonVM 49.321** | BloodVM 103.780 | Firecracker 268.441 |
+| 0 writes/ms, first elapsed | **TachyonVM 49.395** | BloodVM 97.717 | Firecracker 259.971 |
+| 0 writes/ms, repeat guest gap | **TachyonVM 47.363** | BloodVM 98.690 | Firecracker 172.057 |
+| 0 writes/ms, repeat elapsed | **TachyonVM 47.368** | BloodVM 97.745 | Firecracker 171.170 |
+| 5 writes/ms, first guest gap | **TachyonVM 50.530** | BloodVM 105.409 | Firecracker 261.764 |
+| 5 writes/ms, first elapsed | **TachyonVM 50.585** | BloodVM 97.614 | Firecracker 252.911 |
+| 5 writes/ms, repeat guest gap | **TachyonVM 50.727** | BloodVM 98.314 | Firecracker 174.255 |
+| 5 writes/ms, repeat elapsed | **TachyonVM 50.804** | BloodVM 96.670 | Firecracker 172.380 |
+| Max, first guest gap | **TachyonVM 48.428** | BloodVM 102.211 | Firecracker 265.127 |
+| Max, first elapsed | **TachyonVM 48.484** | BloodVM 92.910 | Firecracker 261.258 |
+| Max, repeat guest gap | **TachyonVM 47.073** | BloodVM 105.276 | Firecracker 170.309 |
+| Max, repeat elapsed | **TachyonVM 47.077** | BloodVM 102.430 | Firecracker 167.571 |
+
+<details><summary>Live pre-copy and Diff snapshots against BloodVM · 11/12 p95 wins</summary>
+
+TachyonVM led on **11 of 12 complete p95 timings** in this separate comparison. Firecracker has no snapshot preparation endpoint. Elapsed time includes the running memory copy. The host pause window begins after that copy and is shown as a separate diagnostic. A dash indicates an incomplete row.
+
+| Prepared snapshots · p95 | Fastest | Second |
+|---|---:|---:|
+| 0 writes/ms, first guest gap | **TachyonVM 2.843** | BloodVM 10.879 |
+| 0 writes/ms, first elapsed | **TachyonVM 82.534** | BloodVM 112.379 |
+| 0 writes/ms, repeat guest gap | **TachyonVM 1.256** | BloodVM 2.704 |
+| 0 writes/ms, repeat elapsed | **TachyonVM 69.387** | BloodVM 103.058 |
+| 5 writes/ms, first guest gap | **TachyonVM 3.575** | BloodVM 10.718 |
+| 5 writes/ms, first elapsed | **TachyonVM 83.564** | BloodVM 112.377 |
+| 5 writes/ms, repeat guest gap | **BloodVM 2.473** | TachyonVM 3.388 |
+| 5 writes/ms, repeat elapsed | **TachyonVM 76.934** | BloodVM 100.989 |
+| Max, first guest gap | **TachyonVM 2.856** | BloodVM 12.782 |
+| Max, first elapsed | **TachyonVM 88.232** | BloodVM 127.044 |
+| Max, repeat guest gap | **TachyonVM 2.678** | BloodVM 3.957 |
+| Max, repeat elapsed | **TachyonVM 83.626** | BloodVM 123.735 |
+
+| Host pause window · p95 | Fastest | Second |
+|---|---:|---:|
+| 0 writes/ms, first pause to resume | **TachyonVM 1.096** | BloodVM 1.681 |
+| 0 writes/ms, repeat pause to resume | **TachyonVM 0.955** | BloodVM 1.155 |
+| 5 writes/ms, first pause to resume | **TachyonVM 1.093** | BloodVM 1.390 |
+| 5 writes/ms, repeat pause to resume | **TachyonVM 0.824** | BloodVM 1.298 |
+| Max, first pause to resume | **TachyonVM 1.210** | BloodVM 1.758 |
+| Max, repeat pause to resume | **TachyonVM 1.103** | BloodVM 1.370 |
+
+</details>
+
+<details><summary>Repeat run after improving standby worker cleanup · 10/10 p95 wins</summary>
+
+TachyonVM led on **10 of 10 complete p95 timings** in a second set of 60 fresh restores per monitor. The server at `1ab98b4` reaps a failed standby worker before configuration. The KVM worker, other monitors and guest binaries were unchanged. This repeat covers idle snapshots and restores only. Its samples are separate from the original run.
+
+| Repeat run · p95 | Fastest | Second | Third |
+|---|---:|---:|---:|
+| Fresh Full snapshot | **TachyonVM 13.759** | BloodVM 49.969 | Firecracker 267.521 |
+| Overwrite Full snapshot | **TachyonVM 16.169** | BloodVM 32.600 | Firecracker 96.487 |
+| API socket ready | **TachyonVM 0.713** | Firecracker 1.026 | BloodVM 1.338 |
+| Load acknowledgement | **TachyonVM 5.066** | Firecracker 5.320 | BloodVM 5.991 |
+| First guest reply | **TachyonVM 15.195** | BloodVM 20.961 | Firecracker 21.916 |
+| Launch to load acknowledgement | **TachyonVM 5.716** | Firecracker 6.227 | BloodVM 7.206 |
+| Launch to first guest reply | **TachyonVM 15.818** | BloodVM 22.053 | Firecracker 22.810 |
+| 800 scattered accesses | **TachyonVM 5.246** | BloodVM 44.485 | Firecracker 45.562 |
+| Write 16 MiB of used memory | **TachyonVM 3.529** | Firecracker 83.521 | BloodVM 85.092 |
+| Write 256 MiB of free memory | **TachyonVM 137.123** | BloodVM 184.475 | Firecracker 1,491.031 |
+| Restore sequence CPU | **TachyonVM 197.147** | BloodVM 334.940 | Firecracker 1,661.341 |
+
+[Repeat report](results/linux/http-repeat.md) · [Repeat samples](results/linux/http-repeat.json)
+
+</details>
+
+[Medians, p95s and executable hashes](results/linux/http.md) · [Raw samples](results/linux/http.json) · [Reproduce on x86 KVM](linux/README.md#compare-all-three-http-apis)
+
+The comparison uses TachyonVM `e7e6ada`, [BloodVM 0.1.0](https://github.com/Deepam02/bloodvm/releases/tag/v0.1.0) and [Firecracker 1.19.0](https://github.com/firecracker-microvm/firecracker/releases/tag/v1.19.0). These timings describe local microVM operations. Hosted sandbox provisioning also includes scheduling, networking and application startup.
+<!-- http:end -->
+
+### Earlier native protocol comparison
+
+<details><summary>Historical results using TachyonVM’s pipe protocol and the other monitors’ HTTP APIs</summary>
+
 
 **TachyonVM took 15.02 ms at p95, followed by BloodVM at 19.05 ms and Firecracker at 19.55 ms.**
 
@@ -192,6 +292,8 @@ Each row runs from fastest to slowest. The p95 is the time at or below which 95%
 
 The workloads come from [BloodVM’s comparison](https://x.com/deepam02/status/2137232238614081674). The [BloodVM release](https://github.com/Deepam02/bloodvm/releases/tag/v0.1.0) and main branch both pointed to [`da15244`](https://github.com/Deepam02/bloodvm/commit/da15244a9f85af3a433de4ce1bbb3e2601c53dc9) when checked on 28 December 2026. The release archive checksum matched.
 
+</details>
+
 ### Hosted sandboxes
 
 [ComputeSDK’s 25 December 2026 benchmark](https://www.computesdk.com/benchmarks/sandboxes/burst-tti) launched 100 sandboxes per provider at once. It measured the time from the API create call to the first successful command. Each platform shown completed all 100 starts. Times are rounded to the nearest 10 ms.
@@ -242,15 +344,15 @@ TachyonVM implements the same **36 of 45 Firecracker v1.19 operations** as [Bloo
 
 Configure 1–8 vCPUs, 64–512 MiB of base RAM, block drives, persistent memory, entropy, vsock, ballooning and memory hotplug. Linux also supports TAP networking, guest MMDS V1 and V2, snapshot preparation and working-set hints. A paused Full snapshot saves CPU, RAM and device state. Copy external disk and pmem files while paused. Use the same build and platform for restore, then reconnect streams and repopulate metadata. See the [API guide](scripts/firecracker.md) for a runnable example and limits.
 
-Run `make api-guest-test api-smp-test api-device-test` to exercise real Linux guests. On Apple silicon, [31 paired trials](results/api-timing.md) against the previous Python frontend reduced p95 API startup from **74.36 to 7.06 ms** and p95 first guest reply after load from **13.60 to 11.08 ms**. The Linux benchmark tables above measure the separate native protocol. Both Linux benchmark binaries still match their [published checksums](results/linux/builds.sha256).
+Run `make api-guest-test api-smp-test api-device-test` to exercise real Linux guests. On Apple silicon, [31 paired trials](results/api-timing.md) against the previous Python frontend reduced p95 API startup from **74.36 to 7.06 ms** and p95 first guest reply after load from **13.60 to 11.08 ms**. The [current Linux comparison](results/linux/http.md) uses HTTP for all three monitors. Both Linux benchmark binaries still match their [published checksums](results/linux/builds.sha256).
 
 ## Linux KVM
 
-[Three-way results](results/linux/summary.md) · [Raw samples](results/linux/results.json) · [Setup and architecture](linux/README.md) · [SSH runner for Windows, macOS and Linux](linux/remote.md)
+[HTTP comparison](results/linux/http.md) · [HTTP samples](results/linux/http.json) · [Native comparison](results/linux/summary.md) · [Setup and architecture](linux/README.md) · [SSH runner for Windows, macOS and Linux](linux/remote.md)
 
 FTLC 0.4.28 builds the Linux monitor for x86-64 and ARM64. All three monitors ran on the same host with the same guest kernel, initramfs, memory and vCPU count. The controller and monitors ran without root or effective capabilities. Standard access to `/dev/kvm` was sufficient. No timed trial was discarded.
 
-### Same-host comparison
+### Earlier native benchmark results
 
 [All ranked timings](#restore-times-in-milliseconds) use upper medians and nearest-rank p95s. Each sample includes the controller round trip. Process-launch times include setup and exclude the controller’s deliberate wait. The [120-restore series](results/linux/series.md) measured median process CPU times of 259.1 ms for TachyonVM, 357.0 ms for BloodVM and 1,650.9 ms for Firecracker.
 

@@ -22,13 +22,13 @@ The [Firecracker 1.19.0 specification](https://github.com/firecracker-microvm/fi
 
 Run `make api-compare` on Linux with read and write access to KVM. The [comparison script](../../tests/api_compare.py) uses the [pinned monitors](../../linux/baselines.sh) and [guest assets](../../linux/assets.sh). Each monitor starts with a new temporary directory. The guest uses one vCPU and 512 MiB for the boot and restore cases. The config case starts a fresh server without booting it.
 
-The recorded run used real KVM ioctls in a locally emulated Arm64 Linux host and the [FTLC server](api-server-builds.sha256) and [worker](api-builds.sha256). This is a functional test. The [performance results](summary.md) measure a separate native executable. The x86-64 worker was compiled but did not run a KVM guest in this check.
+The recorded requests produced the same comparison on x86-64 Linux KVM and in a locally emulated ARM64 Linux KVM host. The [server](api-server-builds.sha256) and [worker](api-builds.sha256) use FTLC. The [separate x86-64 timing run](http.md) used HTTP for every monitor.
 
 Bodies are compared as parsed JSON after sorting keys and replacing per-run and asset directory prefixes. Empty responses count as matches when both bodies are empty. Product names, versions and error strings are preserved. SOH denotes the serial acknowledgement byte from the Linux guest.
 
 ## Guest device checks
 
-Separate guest tests on Apple Hypervisor.framework and locally emulated ARM64 Linux KVM verified 1–8 online vCPUs, work pinned to individual CPUs, coordinated pause, two restore modes and rejection of invalid topology. The two-vCPU device test followed three generations of saves and restores, verified hotplugged RAM contents and rejected truncated state and mismatched backing file sizes.
+Separate guest tests on x86-64 Linux KVM, Apple Hypervisor.framework and locally emulated ARM64 Linux KVM verified 1–8 online vCPUs, work pinned to individual CPUs, coordinated pause, two restore modes and rejection of invalid topology. The two-vCPU device test followed three generations of saves and restores, verified hotplugged RAM contents and rejected truncated state and mismatched backing file sizes.
 
 The guest exercised disk writes, live disk replacement and capacity changes, pmem, entropy, both directions of vsock, balloon changes, hinting, memory hotplug and power-key delivery. On Linux an isolated TAP also carried UDP traffic and MMDS V1 and V2 requests across restore. The guest observed metadata updates and a transmit rate-limit change.
 

@@ -8,10 +8,11 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from linux import report
+from linux import http_report, report
 
 START = "<!-- rankings:start -->"
 END = "<!-- rankings:end -->"
+HTTP_START, HTTP_END = "<!-- http:start -->", "<!-- http:end -->"
 LABELS = {
     "answer": "Load acknowledgement", "p": "First guest reply",
     "launch_answer": "Launch to acknowledgement", "launch_p": "Launch to reply",
@@ -37,7 +38,7 @@ def table(title, rows, count=3):
         # Leave those cells unranked and never interpret a missing sample as zero.
         ranked.sort()
         cells = [f"{name} {value:,.3f}" for value, name in ranked]
-        if cells and not missing:
+        if cells and not missing and (len(ranked) == 1 or ranked[0][0] < ranked[1][0]):
             cells[0] = "**" + cells[0] + "**"
         cells.extend(f"{name} —" for name in missing)
         lines.append("| " + " | ".join([label, *cells]) + " |")
@@ -101,6 +102,66 @@ def render():
     return "\n".join([*lines, END])
 
 
+def http_rankings(doc, repeat):
+    http_report.validate(doc)
+    http_report.validate(repeat)
+    cfg = doc["config"]
+    idle, cpu, full, diff, windows = (rows for _, rows in http_report.groups(doc))
+    common = idle + full
+    repeat_idle, repeat_cpu = (rows for _, rows in http_report.groups(repeat))
+    reply = next(row for row in idle if row.label == "First guest reply")
+    ranked = sorted(zip(reply.p95s, report.NAMES))
+
+    def chart(title, rows):
+        n = len(rows[0].columns)
+        entries = ((r.label, dict(zip(report.NAMES, r.columns)), report.p95) for r in rows)
+        return table(title, entries, n)
+
+    def summary(rows, *, compact=False):
+        missing = sum(row.winner == "Incomplete" for row in rows)
+        wins = sum(row.winner == report.RV for row in rows)
+        if compact:
+            return f"{wins}/{len(rows) - missing} p95 wins"
+        note = f" ({missing} additional rows had missing samples)" if missing else ""
+        return f"**{wins} of {len(rows)-missing} complete p95 timings**{note}"
+
+    values = ", ".join(f"**{name} {value:.2f} ms**" for value, name in ranked)
+    n = cfg["idle_rounds"] * cfg["runs"]
+    return "\n".join([
+        HTTP_START, "### Same-host HTTP comparison", "",
+        f"Time from load request to first guest reply at p95, fastest first — {values}.", "",
+        f"TachyonVM led on {summary(common)} across all three monitors. Each used the same x86-64 "
+        f"Linux KVM host, one vCPU, 512 MiB of guest RAM, warm tmpfs storage and the Firecracker HTTP API over a Unix socket. "
+        f"The controller launched a new process for each of {n} restores per monitor and sent the load request "
+        "immediately after connecting. The monitors ran without root, effective Linux capabilities or userfaultfd access.", "",
+        "Each row is sorted from fastest to slowest in milliseconds. The p95 is the time at or below which "
+        "95% of the trials finished. CPU time includes helper threads and shutdown. It is excluded from the latency score.", "",
+        chart("Snapshots and restores · p95", idle + cpu), "",
+        f"Each write rate used {cfg['live_rounds']} fresh guests per mode. Full snapshot elapsed time includes "
+        "pause, save and resume. The guest gap is the largest interruption reported by the guest clock. At 20 samples, p95 is the second-largest observation.", "",
+        chart("Full snapshots · p95", full), "",
+        f"<details><summary>Live pre-copy and Diff snapshots against BloodVM · {summary(diff, compact=True)}</summary>", "",
+        f"TachyonVM led on {summary(diff)} in this separate comparison. Firecracker has no snapshot "
+        "preparation endpoint. Elapsed time includes the running memory copy. The host pause window "
+        "begins after that copy and is shown as a separate diagnostic. A dash indicates an incomplete row.", "",
+        chart("Prepared snapshots · p95", diff), "", chart("Host pause window · p95", windows),
+        "", "</details>", "",
+        f"<details><summary>Repeat run after improving standby worker cleanup · {summary(repeat_idle, compact=True)}</summary>", "",
+        f"TachyonVM led on {summary(repeat_idle)} in a second set of {n} fresh restores per monitor. "
+        "The server at `1ab98b4` reaps a failed standby worker before configuration. The KVM worker, "
+        "other monitors and guest binaries were unchanged. This repeat covers idle snapshots and "
+        "restores only. Its samples are separate from the original run.", "",
+        chart("Repeat run · p95", repeat_idle + repeat_cpu), "",
+        "[Repeat report](results/linux/http-repeat.md) · [Repeat samples](results/linux/http-repeat.json)",
+        "", "</details>", "",
+        "[Medians, p95s and executable hashes](results/linux/http.md) · [Raw samples](results/linux/http.json) · "
+        "[Reproduce on x86 KVM](linux/README.md#compare-all-three-http-apis)", "",
+        "The comparison uses TachyonVM `e7e6ada`, [BloodVM 0.1.0](https://github.com/Deepam02/bloodvm/releases/tag/v0.1.0) "
+        "and [Firecracker 1.19.0](https://github.com/firecracker-microvm/firecracker/releases/tag/v1.19.0). "
+        "These timings describe local microVM operations. Hosted sandbox provisioning also includes scheduling, "
+        "networking and application startup.", HTTP_END])
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true", help="replace only the ranked tables in README.md")
@@ -110,6 +171,9 @@ if __name__ == "__main__":
     start = text.index(START)
     end = text.index(END, start) + len(END)
     updated = text[:start] + render() + text[end:]
+    start = updated.index(HTTP_START)
+    end = updated.index(HTTP_END, start) + len(HTTP_END)
+    updated = updated[:start] + http_rankings(read("http"), read("http-repeat")) + updated[end:]
     if args.write:
         path.write_text(updated)
     elif updated != text:
