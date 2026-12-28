@@ -1,0 +1,27 @@
+{
+  "name": "@tachyonvm/sdk",
+  "version": "0.1.0",
+  "description": "Local Linux microVMs for TypeScript and Node.js",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "files": ["dist", "README.md"],
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && cp ../LICENSE dist/LICENSE",
+    "prepare": "npm run build",
+    "check": "npm run build && tsc -p tsconfig.examples.json",
+    "test": "npm run check && node --test test/unit.test.mjs test/transport.test.mjs",
+    "test:vm": "npm run check && node --test --test-concurrency=1 test/vm.test.mjs test/persistence.test.mjs test/template.test.mjs",
+    "template": "node --input-type=module -e \"import { Sandbox } from '@tachyonvm/sdk'; await Sandbox.prepare()\"",
+    "timing": "npm run check --silent && node .test-build/examples/timing.js",
+    "example": "npm run check && node .test-build/examples/quickstart.js",
+    "example:files": "npm run check && node .test-build/examples/files.js",
+    "example:snapshot": "npm run check && node .test-build/examples/snapshot.js"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.11",
+    "typescript": "5.9.3"
+  }
+}

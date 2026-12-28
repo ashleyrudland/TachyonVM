@@ -6,7 +6,7 @@ import stat
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FOLDERS = ("LICENSES", "io", "linux", "net", "results", "scripts", "src", "startup", "tests", "web")
+FOLDERS = ("LICENSES", "io", "linux", "net", "results", "scripts", "sdk", "src", "startup", "tests", "web")
 FILES = (".gitignore", "LICENSE", "Makefile", "README.md")
 
 
@@ -17,10 +17,11 @@ def inputs():
         for file in sorted((ROOT / name).rglob("*")):
             if not file.is_file() or file.is_symlink():
                 continue
-            if any(part.startswith(".") or part == "__pycache__" for part in file.relative_to(ROOT).parts):
+            if any(part.startswith(".") or part in ("__pycache__", "node_modules", "dist")
+                   for part in file.relative_to(ROOT).parts):
                 continue
             if file.suffix not in (".mk", ".md", ".hpp", ".cpp", ".inc", ".h", ".c", ".sh", ".py", ".js",
-                                   ".txt", ".log", ".json", ".sha256", ".entitlements") and file.name != "init":
+                                   ".txt", ".log", ".json", ".sha256", ".entitlements", ".ts", ".mjs") and file.name != "init":
                 continue
             yield file
 

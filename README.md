@@ -329,6 +329,32 @@ On Linux x86-64 or ARM64, run `make test` to build and check the codec and snaps
 
 On Apple silicon, `make node-demo` boots Linux in TachyonVM and evaluates `6 * 7` in Node.js. Use the [serial console and benchmark guide](web/node.md) to send more commands, restore a ready guest or compare the image formats. See [CPU and RAM limits](scripts/firecracker.md#cpu-and-memory-limits) for configuration and enforcement.
 
+### Local TypeScript SDK
+
+Run `make sdk-demo` to try the [TypeScript SDK](sdk/README.md). On Linux KVM, run `make sdk-prepare` once on each worker under the account that will launch sandboxes. The SDK can then start independent VMs from a clean, local boot snapshot.
+
+```ts
+import { Sandbox } from "@tachyonvm/sdk";
+
+const vm = await Sandbox.start({ timeoutMs: 60_000, cleanupOnTimeout: false });
+const { sandboxId } = vm;
+try {
+  await vm.files.write("/tmp/answer.js", "console.log(6 * 7)");
+  await vm.files.copy("/tmp/answer.js", "/tmp/run.js");
+  await vm.pause();
+
+  // You can also resume by ID from a later Node.js process.
+  const resumed = await Sandbox.resume(sandboxId);
+  const result = await resumed.run("node /tmp/run.js");
+  if (result.exitCode !== 0) throw new Error(result.stderr);
+  console.log(result.stdout.trim()); // 42
+} finally {
+  await Sandbox.delete(sandboxId);
+}
+```
+
+Without an idle timeout, a sandbox runs until you stop it. By default, idle shutdown saves the VM so you can resume by ID. Set `cleanupOnTimeout: true` to delete it instead. [Installation and API](sdk/README.md) · [File transfers](sdk/examples/files.ts) · [Snapshot restore](sdk/examples/snapshot.ts)
+
 ## Firecracker API
 
 The [native C++ server](src/api/main.cpp) speaks HTTP over a private Unix socket. FTLC compiles the server on Linux and Apple silicon. The server and worker run without Python. Start one server per VM.

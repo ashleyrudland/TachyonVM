@@ -1,0 +1,159 @@
+import "./home.mjs";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { Sandbox } from "@tachyonvm/sdk";
+import { GuestError, Transport } from "../dist/transport.js";
+
+// A Unix socket and two pipes exercise the actual transport without a hypervisor.
+// Use a short shebang path even when Node was installed under a path with spaces.
+function fixture(t, mode = "") {
+  const dir = mkdtempSync("/tmp/tachyon-test-");
+  const active = [];
+  t.after(async () => {
+    await Promise.all(active.map(vm => vm.stop()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const api = join(dir, "mock.mjs");
+  symlinkSync(process.execPath, join(dir, "node"));
+  writeFileSync(api, `#!${dir}/node
+import { createServer } from "node:http";
+import { createInterface } from "node:readline";
+import { writeFileSync } from "node:fs";
+const mode = ${JSON.stringify(mode)};
+const socket = process.argv[3];
+const config = {
+  "machine-config": { vcpu_count: 1, mem_size_mib: 512 },
+  drives: [], pmem: [], "device-passthrough": [], "network-interfaces": mode === "nic" ? [{}] : [],
+  vsock: null, balloon: null, "memory-hotplug": null, "mmds-config": null, entropy: null,
+};
+writeFileSync(new URL("process", import.meta.url), JSON.stringify({ socket, pid: process.pid }));
+function send(frame) { process.stdout.write("!" + JSON.stringify(frame) + "\\n"); }
+createServer((req, res) => {
+  req.resume();
+  req.on("end", () => {
+    if (req.url === "/actions" && mode !== "silent") {
+      process.stdout.write("booting\\n!linux\\n");
+      send({ ready: "tachyon-sdk/1", uid: mode === "root" ? 0 : 65534, arch: process.arch, node: process.version });
+    }
+    if (req.url === "/vm" && mode === "broken") {
+      res.writeHead(200, { "Content-Length": 42 });
+      res.write("{");
+      return setTimeout(() => res.destroy(), 5);
+    }
+    if (req.url === "/vm" && mode === "denied") {
+      res.writeHead(400);
+      return res.end(JSON.stringify({ fault_message: "Cannot pause" }));
+    }
+    if (req.method === "GET") return res.end(JSON.stringify(config));
+    res.writeHead(204);
+    res.end();
+  });
+}).listen(socket);
+createInterface({ input: process.stdin }).on("line", line => {
+  const { id, op } = JSON.parse(line);
+  if (op === "hang") return;
+  if (op === "exit") process.exit(1);
+  if (op === "oversized") return process.stdout.write("!".repeat(1024 * 1024 + 1));
+  if (op === "mismatch") return send({ id: id + 1, result: null });
+  if (op === "error") return send({ id, error: { code: "ENOENT", message: "missing" } });
+  send({ id, result: op === "ping" ? "pong" : "a".repeat(160000) });
+});
+`, { mode: 0o700 });
+  const options = { api, kernel: "/kernel", initrd: "/initrd", vcpus: 1, memoryMiB: 512, bootTimeoutMs: 5000 };
+  return {
+    options,
+    spawned: () => existsSync(join(dir, "process")),
+    async start(overrides) {
+      const vm = await Transport.start({ ...options, ...overrides });
+      active.push(vm);
+      return vm;
+    },
+    checkCleanup() {
+      const { pid, socket } = JSON.parse(readFileSync(join(dir, "process"), "utf8"));
+      assert.equal(existsSync(socket), false);
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    },
+  };
+}
+
+describe("local VM transport", { skip: process.platform === "win32" }, () => {
+  test("rejects a missing executable, unexpected hardware or privileged agent", async t => {
+    const mock = fixture(t);
+    await assert.rejects(mock.start({ api: mock.options.api + ".absent" }), { code: "ENOENT" });
+    await assert.rejects(mock.start({ vcpus: 2 }), /configuration/);
+    await assert.rejects(fixture(t, "nic").start({ restore: "/snapshot" }), /network-interfaces/);
+    await assert.rejects(fixture(t, "root").start(), /identity/);
+    mock.checkCleanup();
+  });
+
+  test("handles fragmented replies and stays synchronized after recoverable errors", async t => {
+    const mock = fixture(t);
+    const vm = await mock.start();
+    const ask = op => vm.rpc({ op }, 3000);
+    assert.equal((await ask("many")).length, 160000);
+    await assert.rejects(ask("λ".repeat(2048)), RangeError);
+    await assert.rejects(ask("error"), e => e instanceof GuestError && e.code === "ENOENT");
+    assert.equal(await ask("ping"), "pong");
+    await Promise.all([vm.stop(), vm.stop()]);
+    mock.checkCleanup();
+  });
+
+  test("checks API status and stops if the server drops a mutation reply", async t => {
+    const denied = await fixture(t, "denied").start();
+    await assert.rejects(denied.pause(), /HTTP 400.*Cannot pause/);
+    assert(denied.alive);
+    const broken = await fixture(t, "broken").start();
+    await assert.rejects(broken.pause());
+    assert(!broken.alive);
+  });
+
+  test("stops on a missing boot greeting", async t => {
+    await assert.rejects(fixture(t, "silent").start({ bootTimeoutMs: 300 }), /startup timed out/);
+  });
+
+  test("stop interrupts an in-progress boot before the handshake deadline", { timeout: 6000 }, async t => {
+    const mock = fixture(t, "silent");
+    const vm = new Sandbox({ apiPath: mock.options.api, initrdPath: mock.options.api });
+    t.after(() => vm.stop());
+    const boot = assert.rejects(vm.start());
+    for (let i = 0; i < 200 && !mock.spawned(); ++i) await delay(10);
+    assert(mock.spawned());
+    await vm.stop();
+    await boot;
+    assert.equal(vm.state, "stopped");
+    mock.checkCleanup();
+  });
+
+  for (const [op, expected] of [
+    ["mismatch", /ID mismatch/], ["oversized", /Oversized/], ["hang", /timed out/], ["exit", /closed/],
+  ]) {
+    test("stops and cleans up after " + op, async t => {
+      const mock = fixture(t);
+      const vm = await mock.start({ restore: "/snapshot" });
+      await assert.rejects(vm.rpc({ op }, op === "hang" ? 50 : 3000), expected);
+      assert(!vm.alive);
+      mock.checkCleanup();
+    });
+  }
+
+  test("cleans up on Ctrl+C and preserves the parent signal", async t => {
+    const mock = fixture(t);
+    const module = new URL("../dist/transport.js", import.meta.url);
+    const parent = spawn(process.execPath, ["--input-type=module", "-e", `
+      import { Transport } from ${JSON.stringify(module.href)};
+      await Transport.start(${JSON.stringify(mock.options)});
+      console.log("ready");
+    `], { stdio: ["ignore", "pipe", "inherit"], env: {} });
+    t.after(() => parent.kill("SIGTERM"));
+    const exit = once(parent, "exit");
+    await Promise.race([once(parent.stdout, "data"), exit.then(() => assert.fail("Startup failed"))]);
+    parent.kill("SIGINT");
+    assert.deepEqual(await exit, [null, "SIGINT"]);
+    mock.checkCleanup();
+  });
+});

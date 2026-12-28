@@ -1,0 +1,174 @@
+# TachyonVM TypeScript SDK
+
+Boot a Linux VM on your machine, run Bash and Node.js, move files and save a running session. Each running sandbox owns a TachyonVM process and has a persistent ID. The SDK uses a private Unix socket for VM control and the guest's serial port for commands and file transfers. It needs no API key, SSH server or cloud service.
+
+## Run the examples
+
+Use Apple silicon with [Hypervisor.framework](../README.md#run-on-apple-silicon) or a [Linux KVM host](../linux/README.md) on x86-64 or ARM64. On Linux, run `make kvm-check` to verify access to `/dev/kvm`. Install the host build tools, Python 3, Node.js 22+, npm and Docker. Start Docker before the first build.
+
+From the TachyonVM checkout, run any of these commands.
+
+```sh
+make sdk-prepare                         # Build the SDK and prepare a clean VM on this host
+make sdk-demo                            # Start, copy, pause, resume and print 42
+npm --prefix sdk run example:files       # Sort a host file in Linux and download the result
+npm --prefix sdk run example:snapshot    # Restore a file's earlier contents in a fresh process
+make sdk-test                            # Run unit tests and real VM tests
+```
+
+Run `make sdk` first if you skip the demo. The first build downloads pinned tools, a Linux kernel, development dependencies and a Debian-based Node.js image. Docker supplies Node.js 22, Bash and selected utilities to the [image builder](guest/build.sh). The generated initramfs is about 129 MiB on ARM64 and 131 MiB on x86-64. Once built, the SDK runs offline without Docker or any npm runtime dependencies.
+
+## Prepare a Linux worker
+
+Build the guest on a Linux KVM worker and run `make sdk-prepare` as the account that will start VMs. Keep `TACHYONVM_HOME` on private local storage. Docker supplies the binaries at build time. A running sandbox needs only the built assets, Node.js and access to the host hypervisor. Keep the controller on the worker. Its control socket is local to that machine.
+
+For a different configuration, call `Sandbox.prepare()` once at worker startup, before accepting jobs.
+
+```ts
+import { Sandbox } from "@tachyonvm/sdk";
+
+const size = { vcpus: 2, memoryMiB: 512 };
+await Sandbox.prepare(size);
+
+const vm = await Sandbox.start({ ...size, bootMode: "template" });
+try {
+  console.log(vm.sandboxId, vm.bootSource);
+  console.log((await vm.run("uname -sm")).stdout);
+} finally {
+  await vm.delete();
+}
+```
+
+Each start gets a new ID, a private copy of guest state and fresh kernel randomness before the first command. Templates contain no tenant commands or files. The SDK checks the OS, architecture, kernel release, vCPU count, RAM size and local build inputs before reuse. Prepare again after updating the build. Never distribute a running tenant's checkpoint as a template. Keep the templates directory private and remove obsolete templates only when no workers are using them.
+
+| `bootMode` | Behavior |
+| --- | --- |
+| `"auto"` (default) | Use a matching template. On the first stock boot, save a pristine image before handing the VM to the caller. Custom executable or image paths use a fresh boot. |
+| `"template"` | Require a matching prepared template. A missing template fails the request. |
+| `"cold"` | Boot the kernel and initramfs directly, bypassing the template cache. |
+
+`vm.bootSource` reports `"template"`, `"cold"`, or `"snapshot"` for an explicit restore or resume. Only use trusted local images and checkpoints. Sandbox deletion leaves the shared, pristine boot template available.
+
+## Use it from another project
+
+In a Node.js ESM project with a sibling TachyonVM checkout, install the local package after running `make sdk` in the checkout.
+
+```sh
+npm install ../TachyonVM/sdk
+```
+
+```ts
+import { Sandbox } from "@tachyonvm/sdk";
+
+const vm = await Sandbox.start({ rootDir: "../TachyonVM", vcpus: 2, memoryMiB: 512 });
+try {
+  await vm.files.write("/tmp/input.txt", "hello from Linux\n");
+  await vm.files.copy("/tmp/input.txt", "/tmp/copy.txt");
+  await vm.pause();
+  console.log(vm.state); // paused
+  await vm.resume();
+
+  const result = await vm.commands.run("tr a-z A-Z < copy.txt", { cwd: "/tmp" });
+  if (result.exitCode !== 0) throw new Error(result.stderr);
+  console.log(result.stdout); // HELLO FROM LINUX
+  console.log((await vm.run("node -p '6 * 7'")).stdout); // 42
+} finally {
+  await vm.delete();
+}
+```
+
+The package is local to this repository. `rootDir` points to a built checkout and defaults to the one containing the SDK. Relative host paths resolve from the calling process's working directory. The package alone has no hypervisor binaries or guest images.
+
+## Keep a sandbox and resume it by ID
+
+A running sandbox has **no idle deadline by default**. Save `vm.sandboxId` if you plan to come back. Either `pause()` or a graceful `stop()` writes its state to disk, releases the process and frees guest RAM. A later Node.js process on the same host can resume that ID. For a short interruption use `await vm.pause({ mode: "memory" })` and `await vm.resume()`. This keeps the same VM process and RAM allocated and requires the same live handle. The ordinary `pause()` includes saving a complete checkpoint and releasing the VM.
+
+```ts
+import { Sandbox } from "@tachyonvm/sdk";
+
+const vm = await Sandbox.start({ timeoutMs: 60_000, cleanupOnTimeout: false });
+console.log(vm.sandboxId);
+await vm.run("echo saved > /tmp/message");
+await vm.pause();
+```
+
+In a later script, pass the printed ID as a command-line argument.
+
+```ts
+import { Sandbox } from "@tachyonvm/sdk";
+
+const vm = await Sandbox.resume(process.argv[2]);
+try {
+  console.log(await vm.files.read("/tmp/message")); // saved
+} finally {
+  await vm.delete(); // Permanently remove this sandbox when finished
+}
+```
+
+- `timeoutMs` (or `timeout`) is the idle period in milliseconds. Set it to 0 or omit it on creation for no time limit. The clock starts once boot or resume is ready, stops while work is queued or in progress, and restarts when the final SDK operation finishes. A long command has its own separate deadline. Use foreground commands.
+- With `cleanupOnTimeout: false` (the default), idle expiry saves a checkpoint and stops the VM. With `true`, expiry permanently deletes the sandbox, including its previous managed checkpoint. An explicit pause always retains state. A failed idle save leaves the live VM available when possible and reports `vm.lastTimeoutError`.
+- `Sandbox.resume(id, { timeoutMs: 0, cleanupOnTimeout: false })` overrides the saved policy. A resume without overrides inherits the last saved settings. Only one process may own a running ID. Pause or stop it before another process resumes or deletes it.
+- The default private store is `~/.tachyonvm/sandboxes`. Set `TACHYONVM_HOME` before use to move the store under another directory. Use the same location in both processes. Checkpoints include VM memory and can contain secrets. Keep the store outside source control.
+- The controller process stays alive while the VM is running. Save with `pause()` or `stop()` before exiting. A process crash can lose changes since the latest checkpoint. There is no automatic expiry for saved sandboxes.
+
+## Lifecycle and commands
+
+| Call | Behavior |
+| --- | --- |
+| `await Sandbox.start(options)` | Boot and wait for the guest agent. `Sandbox.create(options)` and the exported `start(options)` do the same. |
+| `new Sandbox(options)` | Construct without booting. Call `await vm.start()` when ready. |
+| `vm.run(command, options)` | Run a fresh Bash shell in Linux. `vm.commands.run()` is equivalent. |
+| `vm.pause()`, `vm.resume()` | Save and release the VM, then restore it on the same handle. Commands and files reject while paused. |
+| `Sandbox.resume(id, options?)` | Restore the saved sandbox in a new process, keeping the same ID. |
+| `vm.snapshot(directory)` | Save a full checkpoint into a new private host directory, preserving the previous running or paused state. |
+| `Sandbox.restore(directory, options?)` | Start a separate VM from a trusted SDK checkpoint and wait for a guest reply. |
+| `vm.stop()` | Finish queued work, save the sandbox and shut down. Calling it during startup cancels the boot. |
+| `vm.kill()` | Interrupt immediately. Only an earlier checkpoint can be recovered. |
+| `vm.delete()`, `Sandbox.delete(id)` | Interrupt a local VM and permanently delete its managed state. Safe to call more than once. |
+| `vm.state`, `vm.pid` | Inspect the lifecycle state and local API process ID. |
+
+The default is 1 vCPU, 512 MiB of RAM and a 30-second startup deadline. Set `vcpus` (1–8), `memoryMiB` (64–512) and `bootTimeoutMs` (1–300000). Keep 512 MiB for the supplied image. The initramfs must fit into half of RAM and Linux still needs space to unpack and run it. Smaller configurations may need a smaller guest. Override `apiPath`, `kernelPath` and `initrdPath` only with trusted files that implement the same protocol.
+
+```ts
+const result = await vm.run('printf "%s" "$MESSAGE"', {
+  cwd: "/tmp",
+  env: { MESSAGE: "a value with spaces" },
+  timeoutMs: 2_000,
+});
+console.log(result.stdout, result.stderr, result.exitCode, result.signal);
+```
+
+Each command starts in `/tmp` by default. Guest files persist across commands. Shell variables and changes of working directory end with that shell. Pass values through `env` and quote their expansions in Bash. The agent does not inherit the host environment.
+
+- A nonzero exit is a result. A timeout sets `timedOut` and exit code 124. The default is 30 seconds and the maximum is 5 minutes. The agent terminates the shell process group at timeout or shell exit. Use foreground jobs.
+- The combined stdout and stderr capture limit is 64 KiB. Check `truncated`. A request including the command, environment, JSON and framing must fit in 4096 bytes. For longer scripts use `files.write()` followed by `bash /tmp/script.sh`.
+- Operations run in order per VM. A pause waits for earlier commands and transfers. Use `kill()` to interrupt work, including boot. Guest errors such as missing files reject with a `GuestError` and a `code`. A lost serial reply can stop the sandbox.
+- Use `try/finally` to release resources. A forced host process kill such as SIGKILL can prevent cleanup.
+
+## Files
+
+Plain strings always name absolute Linux guest paths. Only an explicit `{ host: path }` requests a transfer across the VM boundary. The [files example](examples/files.ts) uses a temporary host directory.
+
+```ts
+await vm.files.mkdir("/tmp/work");
+await vm.files.copy({ host: "./input.txt" }, "/tmp/work/input.txt");
+await vm.files.copy("/tmp/work/input.txt", "/tmp/work/copy.txt");
+const text = await vm.files.read("/tmp/work/copy.txt");
+const bytes = await vm.files.read("/tmp/work/copy.txt", { format: "bytes" });
+await vm.files.write("/tmp/work/data.bin", bytes);
+await vm.files.copy("/tmp/work/data.bin", { host: "./new-output.bin" });
+console.log(text, await vm.files.list("/tmp/work"), await vm.files.stat("/tmp/work/data.bin"));
+await vm.files.remove("/tmp/work/data.bin");
+```
+
+Downloads create a new private host file and fail if it exists. Uploads read a regular host file. A guest write can replace an existing file. Create parent directories with `mkdir()` first. `remove()` accepts a file or empty directory. Transfers and SDK reads and writes are capped at 8 MiB each. The serial link is best for small files. Interrupted writes can leave a partial destination.
+
+## Snapshots and isolation
+
+See the [snapshot example](examples/snapshot.ts) for automatic cleanup. Use a new directory below an existing host directory. A snapshot includes RAM, guest files, process state and SDK metadata. Treat it as sensitive, keep it outside source control and restore only trusted checkpoints on the same platform, architecture and TachyonVM build. Keep the checkpoint available while using the restored VM. Deleting a sandbox leaves separately exported checkpoints on disk. Remove those exports yourself when finished.
+
+The stock guest agent and commands run as UID/GID 65534 with no new privileges, a syscall filter, read-only procfs and a 32 MiB temporary filesystem at `/tmp`. It has no virtual NIC, vsock, mounted host folder, attached disk or metadata service. A separate, syscall-restricted helper inside the VM reseeds the Linux kernel on restore. It adds no host privileges. A restored program may still retain its own userspace random state. The guest agent and shell share one trust boundary. This is a development tool for trusted workloads. It has no production jailer or independent isolation audit. See the [VM trust model](../scripts/firecracker.md#isolation-and-trust).
+
+## Tests
+
+`npm --prefix sdk test` type-checks the examples and runs unit and Unix-socket tests without a hypervisor. `npm --prefix sdk run test:vm` requires the native VM build and image. It exercises command output, timeouts, unprivileged execution, socket denial, file boundaries, template isolation, in-memory suspension, two-vCPU restore, resume across Node.js processes, timeout behavior and deletion against real guests.

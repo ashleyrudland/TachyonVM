@@ -157,11 +157,22 @@ struct Worker {
     void shutdown() {
         command_fd.reset(); reply_fd.reset();
         if (pid <= 0) return;
+#ifdef __APPLE__
+        // Reap the HVF monitor promptly after releasing a paused guest. Keep
+        // the same two-second grace period for a worker still decoding RAM.
+        const auto deadline = millis() + 2000;
+        while (millis() < deadline) {
+            pid_t r = waitpid(pid, nullptr, WNOHANG);
+            if (r == pid || (r < 0 && errno == ECHILD)) { pid = -1; return; }
+            usleep(500);
+        }
+#else
         for (int i = 0; i < 200; ++i) {
             pid_t r = waitpid(pid, nullptr, WNOHANG);
             if (r == pid || (r < 0 && errno == ECHILD)) { pid = -1; return; }
             usleep(10000);
         }
+#endif
         kill(pid, SIGKILL);
         while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
         pid = -1;

@@ -121,6 +121,32 @@ node-bench: api node-image
 
 endif
 
+.PHONY: sdk sdk-image sdk-prepare sdk-demo sdk-test
+SDK_ARCH := $(shell uname -m | sed 's/^arm64$$/aarch64/')
+SDK_IMAGE := build/sdk/$(SDK_ARCH)/guest.cpio
+
+$(SDK_IMAGE): sdk/guest/build.sh sdk/guest/init.c sdk/guest/agent.js sdk/guest/image.py | guest
+	sdk/guest/build.sh $(SDK_ARCH)
+
+sdk-image: $(SDK_IMAGE)
+
+sdk/node_modules/.tachyon-deps: sdk/package.json sdk/package-lock.json
+	npm --prefix sdk ci --ignore-scripts --no-audit --no-fund
+	touch $@
+
+sdk: api sdk-image sdk/node_modules/.tachyon-deps
+	npm --prefix sdk run build
+
+sdk-prepare: sdk
+	npm --prefix sdk run template
+
+sdk-demo: sdk-prepare
+	npm --prefix sdk run example
+
+sdk-test: sdk
+	npm --prefix sdk test
+	npm --prefix sdk run test:vm
+
 .PHONY: api-test api-guest-test
 api-test: $(if $(KVM_FTLC),build/linux/tachyonvm-api,build/tachyonvm-api)
 	python3 -B -m unittest discover -s tests -p 'api*_test.py'
