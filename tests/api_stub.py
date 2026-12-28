@@ -132,6 +132,7 @@ def server(path):
         stub.chmod(0o700)
         (root / "commands").touch()
         with subprocess.Popen([executable, "--api-sock", path, "--id", "demo"], cwd=ROOT,
+                              env=dict(os.environ, TACHYON_NO_STANDBY="1"),
                               stdin=subprocess.DEVNULL) as proc, socket.socket(socket.AF_UNIX) as sock:
             try:
                 sock.settimeout(10)

@@ -11,6 +11,9 @@
 #include <sys/mman.h>
 #include <linux/mman.h>
 #include <linux/futex.h>
+#if defined(TACHYON_API) && defined(__x86_64__)
+#include <linux/stat.h>
+#endif
 #include <sys/syscall.h>
 #include <memory>
 #include <sys/stat.h>
@@ -76,6 +79,13 @@ struct Mapping {
     ~Mapping() { munmap(data, size); }
 };
 
+#ifdef TACHYON_API
+struct OccupancyReader {
+    int fd = -1;
+    ~OccupancyReader() { if (fd >= 0) close(fd); }
+} reader;
+#endif
+
 // Only absent pages in a *private anonymous* mapping are known zero. Swapped
 // pages count as populated. If pagemap isn't available, inspect every byte.
 struct Occupancy {
@@ -88,7 +98,11 @@ struct Occupancy {
         std::memset(used, 1, sizeof(used));
         long ps = sysconf(_SC_PAGESIZE);
         if (ps < 4096 || ps > Block || Block % ps) return;
+#ifdef TACHYON_API
+        int fd = reader.fd >= 0 ? dup(reader.fd) : open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+#else
         int fd = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+#endif
         if (fd < 0) return;
         constexpr unsigned Count = 256;
         uint64_t entries[Count * (Block / 4096)];
@@ -285,6 +299,10 @@ Ram::Ram() {
 Ram::~Ram() { munmap(data, RamSize); }
 
 #ifdef TACHYON_API
+void retain_occupancy_reader() {
+    if (reader.fd < 0) reader.fd = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+}
+
 namespace {
 constexpr off_t PreparedSize = sizeof(Header) + RamSize;
 void sync_prepared(int fd) {
@@ -318,16 +336,72 @@ void read_at(int fd, off_t where, void* data, size_t bytes) {
 
 PreparedImage::~PreparedImage() { if (fd >= 0) close(fd); }
 
-void PreparedImage::prepare(const char* path, const Ram& ram) {
+void PreparedImage::prepare(const char* path, const Ram& ram, bool logged) {
     File out(open(path, O_RDWR | O_EXCL | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
+#ifdef __x86_64__
+    sealed = false;
+#endif
     try {
         // The header stays a hole. The kernel copies guest bytes while the
         // vCPUs and DMA are live. Any torn blocks are repaired at completion.
         if (ftruncate(out.fd, PreparedSize)) fail("size prepared snapshot");
         const Occupancy occupied(ram.data);
+#ifdef __x86_64__
+        std::memcpy(present, occupied.used, sizeof(present));
+        // Disjoint mappings avoid serializing every write under one inode
+        // lock. Never touch an unallocated file page when tmpfs is full.
+        // Failed/unsupported population falls back to checked pwrite.
+        uint32_t fallback = 1;
+#ifdef MADV_POPULATE_WRITE
+        if (logged) {
+            auto* payload = static_cast<uint8_t*>(mmap(nullptr, RamSize, PROT_READ | PROT_WRITE,
+                                                        MAP_SHARED, out.fd, sizeof(Header)));
+            if (payload != MAP_FAILED) {
+                fallback = 0;
+                parallel(3, [&](unsigned begin) {
+                    if (rv::load(&fallback)) return;
+                    for (unsigned i = begin; i < begin + Group;) {
+                        if (!present[i]) { ++i; continue; }
+                        auto first = i++;
+                        while (i < begin + Group && present[i]) ++i;
+                        auto* dst = payload + first * Block;
+                        auto bytes = (i - first) * Block;
+                        if (madvise(dst, bytes, MADV_POPULATE_WRITE)) {
+                            rv::publish(&fallback, 1);
+                            return;
+                        }
+                        std::memcpy(dst, ram.data + first * Block, bytes);
+                    }
+                });
+                // Each munmap takes the process's memory-map write lock.
+                // Give KVM faults a chance to run between small releases,
+                // instead of blocking the guest on a 512 MiB teardown.
+                constexpr size_t span = 16 * MiB;
+                static_assert(RamSize % span == 0);
+                for (size_t at = 0; at < RamSize; at += span) {
+                    if (munmap(payload + at, span)) {
+                        munmap(payload + at, RamSize - at);
+                        break;
+                    }
+                    syscall(SYS_sched_yield);
+                }
+            }
+        }
+#endif
+        if (fallback) {
+            for (unsigned i = 0; i < Blocks;) {
+                if (!present[i]) { ++i; continue; }
+                const unsigned first = i++;
+                while (i < Blocks && i - first < Group && present[i]) ++i;
+                write_at(out.fd, sizeof(Header) + first * Block, ram.data + first * Block, (i - first) * Block);
+            }
+        }
+#else
+        (void)logged;
         for (unsigned i = 0; i < Blocks; ++i)
             if (occupied.used[i])
                 write_at(out.fd, sizeof(Header) + i * Block, ram.data + i * Block, Block);
+#endif
         sync_prepared(out.fd);
     } catch (...) {
         unlink(path);
@@ -350,33 +424,103 @@ void PreparedImage::validate(const char* path) const {
     require(!magic, "prepared snapshot header changed");
 }
 
-unsigned PreparedImage::complete(const char* path, const CpuState& cpu, const Ram& ram) {
-    validate(path);
+#ifdef __x86_64__
+void PreparedImage::patch(const Ram& ram, const uint64_t* map, unsigned first, unsigned count) {
+    require(fd >= 0 && first <= Words && count <= Words - first, "invalid dirty page range");
+    for (unsigned i = first; i < first + count; ++i) {
+        auto bits = map[i];
+        while (bits) {
+            const unsigned bit = __builtin_ctzll(bits);
+            const auto tail = ~(bits >> bit);
+            const unsigned n = tail ? __builtin_ctzll(tail) : 64;
+            const unsigned offset = (i * 64 + bit) * 4096;
+            write_at(fd, sizeof(Header) + offset, ram.data + offset, n * 4096);
+            present[offset / Block] = true;
+            present[(offset + n * 4096 - 1) / Block] = true;
+            bits &= n == 64 ? 0 : ~(((uint64_t(1) << n) - 1) << bit);
+        }
+    }
+}
+
+void PreparedImage::seal_copy() {
+    // Allocate and zero every remaining part of the header before pausing.
+    // The leading magic stays zero until CPU, RAM and directory are durable.
     auto h = std::make_unique<Header>();
-    init(*h, cpu);
-    h->magic = 0;
+    h->host = Host;
+    h->state_size = sizeof(CpuState);
+    h->memory = RamSize;
+    h->block = Block;
     h->bytes = RamSize;
-    auto buffer = std::make_unique<uint8_t[]>(Huge);
-    auto zero = std::make_unique<uint8_t[]>(Block);
+    write_at(fd, 0, h.get(), sizeof(*h));
+    sync_prepared(fd);
+    struct statx st{};
+    if (!syscall(SYS_statx, fd, "", 0x1000 /* AT_EMPTY_PATH */, STATX_MTIME, &st) &&
+        (st.stx_mask & STATX_MTIME)) {
+        seconds = st.stx_mtime.tv_sec;
+        nanos = st.stx_mtime.tv_nsec;
+        sealed = true;
+    }
+}
+
+unsigned PreparedImage::complete(const char* path, const CpuState& cpu, const Ram& ram) {
+    return finish_logged(path, cpu, ram, nullptr);
+}
+
+unsigned PreparedImage::finish_logged(const char* path, const CpuState& cpu, const Ram& ram, const uint64_t* map) {
+    // Retry by full comparison if a short write or failed sync consumed bits.
+    struct statx st{};
+    const bool logged = map && sealed &&
+        !syscall(SYS_statx, fd, "", 0x1000 /* AT_EMPTY_PATH */, STATX_MTIME, &st) &&
+        (st.stx_mask & STATX_MTIME) && st.stx_mtime.tv_sec == seconds && st.stx_mtime.tv_nsec == nanos;
+    sealed = false;
+#else
+unsigned PreparedImage::complete(const char* path, const CpuState& cpu, const Ram& ram) {
+#endif
+    validate(path);
     unsigned changed = 0;
-    // Compare the actual file to stopped RAM. This includes DMA, writes
-    // back to zero, and pages that were absent during the initial scan.
-    for (unsigned base = 0; base < RamSize; base += Huge) {
-        read_at(fd, sizeof(Header) + base, buffer.get(), Huge);
-        for (unsigned off = base; off < base + Huge; off += Block) {
-            auto* p = ram.data + off;
-            if (std::memcmp(buffer.get() + (off - base), p, Block)) {
-                write_at(fd, sizeof(Header) + off, p, Block);
-                ++changed;
-            }
-            if (!std::memcmp(p, zero.get(), Block)) continue;
-            auto& e = h->entries[off / Block];
-            e.offset = off;
+#ifdef __x86_64__
+    if (logged) {
+        require(cpu.count > 0 && cpu.count <= MaxVcpus, "invalid prepared vCPU count");
+        patch(ram, map, 0, Words);
+        Entry entries[Blocks]{};
+        for (unsigned i = 0; i < Blocks; ++i) {
+            if (!present[i]) continue;
+            changed += uint32_t(map[i / 2] >> (32 * (i % 2))) != 0;
+            auto& e = entries[i];
+            e.offset = i * Block;
             e.bytes = Block;
             std::memset(e.tag, Raw, sizeof(e.tag));
         }
+        write_at(fd, offsetof(Header, cpu), &cpu, offsetof(CpuState, cores) + cpu.count * sizeof(CoreState));
+        write_at(fd, offsetof(Header, entries), entries, sizeof(entries));
+    } else
+#endif
+    {
+        auto h = std::make_unique<Header>();
+        init(*h, cpu);
+        h->magic = 0;
+        h->bytes = RamSize;
+        auto buffer = std::make_unique<uint8_t[]>(Huge);
+        auto zero = std::make_unique<uint8_t[]>(Block);
+        // Compare the actual file to stopped RAM. This includes DMA, writes
+        // back to zero, and pages that were absent during the initial scan.
+        for (unsigned base = 0; base < RamSize; base += Huge) {
+            read_at(fd, sizeof(Header) + base, buffer.get(), Huge);
+            for (unsigned off = base; off < base + Huge; off += Block) {
+                auto* p = ram.data + off;
+                if (std::memcmp(buffer.get() + (off - base), p, Block)) {
+                    write_at(fd, sizeof(Header) + off, p, Block);
+                    ++changed;
+                }
+                if (!std::memcmp(p, zero.get(), Block)) continue;
+                auto& e = h->entries[off / Block];
+                e.offset = off;
+                e.bytes = Block;
+                std::memset(e.tag, Raw, sizeof(e.tag));
+            }
+        }
+        write_at(fd, 0, h.get(), sizeof(*h));
     }
-    write_at(fd, 0, h.get(), sizeof(*h));
     sync_prepared(fd);
     validate(path);
     try {

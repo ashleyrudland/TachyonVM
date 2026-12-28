@@ -4,6 +4,7 @@
 #include "kvm.hpp"
 #ifdef TACHYON_API
 #include "../src/api_devices.hpp"
+#include "acpi.hpp"
 #endif
 #include <algorithm>
 #include <asm/bootparam.h>
@@ -149,6 +150,11 @@ void encode_boot(uint8_t* ram, const Boot& b, const char* line) {
     p.e820_table[1] = {Mp, High - Mp, 2};
 #ifdef TACHYON_API
     p.e820_table[2] = {High, ApiDevices::memory_size() - High, 1};
+    if (vcpu_count() > 1 || ApiDevices::count()) {
+        acpi::install(ram, vcpu_count(), ApiDevices::count());
+        p.hdr.version = 0x020e;
+        p.acpi_rsdp_addr = acpi::Root;
+    }
 #else
     p.e820_table[2] = {High, RamSize - High, 1};
 #endif
@@ -287,7 +293,24 @@ Machine::Machine() : owner_(pthread_self()) {
 Machine::Machine(void* ram, bool log_dirty) : Machine() { attach(ram, log_dirty); }
 
 void Machine::attach(void* ram, bool log_dirty) {
+#ifdef TACHYON_API
+    require(ram && !memory_, "invalid KVM attachment");
+    if (cpu_ < 0) prepare_platform();
+    set_memory(ram, log_dirty);
+    smp.create(vm_, cpu_, run_, run_bytes_);
+    sigset_t signals;
+    sigemptyset(&signals);
+    sigaddset(&signals, Kick);
+    require(!pthread_sigmask(SIG_UNBLOCK, &signals, nullptr), "unblock vCPU kick");
+}
+
+// Create only the guest-independent KVM objects. RAM slots, secondary
+// processors, guest files and all vCPU state wait for the HTTP request.
+void Machine::prepare_platform() {
+    require(cpu_ < 0, "KVM platform already initialized");
+#else
     require(ram && !memory_ && cpu_ < 0, "invalid KVM attachment");
+#endif
 #ifdef KVM_CAP_PMU_CAPABILITY
     if (KVM(vm_, KVM_CHECK_EXTENSION, KVM_CAP_PMU_CAPABILITY) & 1) {
         kvm_enable_cap cap{};
@@ -312,14 +335,13 @@ void Machine::attach(void* ram, bool log_dirty) {
     // Overlap device creation with the loader's initial RAM protections.
     // Install the slot before restoring any CPU state or entering KVM.
     cpu_ = KVM(vm_, KVM_CREATE_VCPU, 0);
+#ifndef TACHYON_API
     set_memory(ram, log_dirty);
+#endif
     run_bytes_ = KVM(kvm_, KVM_GET_VCPU_MMAP_SIZE, 0);
     require(run_bytes_ >= sizeof(kvm_run), "small KVM vCPU mapping");
     run_ = static_cast<kvm_run*>(mmap(nullptr, run_bytes_, PROT_READ | PROT_WRITE, MAP_SHARED, cpu_, 0));
     if (run_ == MAP_FAILED) fail("map KVM vCPU");
-#ifdef TACHYON_API
-    smp.create(vm_, cpu_, run_, run_bytes_);
-#endif
     xsave_bytes_ = sizeof(kvm_xsave);
 #ifdef KVM_CAP_XSAVE2
     int bytes = KVM(vm_, KVM_CHECK_EXTENSION, KVM_CAP_XSAVE2);
@@ -333,10 +355,12 @@ void Machine::attach(void* ram, bool log_dirty) {
     sa.sa_handler = interrupt;
     sigemptyset(&sa.sa_mask);
     if (sigaction(Kick, &sa, nullptr)) fail("sigaction");
+#ifndef TACHYON_API
     sigset_t signals;
     sigemptyset(&signals);
     sigaddset(&signals, Kick);
     require(!pthread_sigmask(SIG_UNBLOCK, &signals, nullptr), "unblock vCPU kick");
+#endif
     uart_.divisor = 12;
     uart_.lcr = 3;
     uart_.mcr = 8;
@@ -403,6 +427,27 @@ void Machine::prepare_cpuid() {
     CpuId info{};
     info.nent = std::size(info.entries);
     KVM(kvm_, KVM_GET_SUPPORTED_CPUID, &info);
+#ifdef TACHYON_API
+    // New KVM versions may return only subleaf zero for an indexed
+    // topology leaf. Supply the core level before filling in guest values.
+    if (count > 1) for (uint32_t leaf : {0xbu, 0x1fu}) {
+        bool present = false, cores = false;
+        for (unsigned i = 0; i < info.nent; ++i) {
+            const auto& entry = info.entries[i];
+            if (entry.function != leaf) continue;
+            present |= entry.index == 0;
+            cores |= entry.index == 1;
+        }
+        if (present && !cores) {
+            require(info.nent < std::size(info.entries), "too many CPUID entries");
+            auto& extra = info.entries[info.nent++];
+            extra = {};
+            extra.function = leaf;
+            extra.index = 1;
+            extra.flags = KVM_CPUID_FLAG_SIGNIFCANT_INDEX;
+        }
+    }
+#endif
     bool mtrr = false, mce = false;
     deadline_ = KVM(kvm_, KVM_CHECK_EXTENSION, KVM_CAP_TSC_DEADLINE_TIMER) != 0;
     for (unsigned i = 0; i < info.nent; ++i) {
@@ -438,13 +483,14 @@ void Machine::prepare_cpuid() {
         // cache-sharing widths, including in the AMD topology leaves.
         switch (cp.function) {
         case 1:
-            cp.ebx = (cp.ebx & 0xffff) | (count << 16) | (index << 24);
+            cp.ebx = (cp.ebx & 0xffff) | ((1u << width) << 16) | (index << 24);
             if (count > 1) cp.edx |= 1u << 28;
             break;
         case 4: case 0x8000001d:
             if (cp.eax & 31) cp.eax |= (count - 1) << 26;
             break;
         case 0xb: case 0x1f:
+            cp.flags |= KVM_CPUID_FLAG_SIGNIFCANT_INDEX;
             if (cp.index == 1) {
                 cp.eax = width;
                 cp.ebx = count;

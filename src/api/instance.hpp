@@ -13,8 +13,23 @@ struct Instance {
     Fd log, sink, output;
     Devices devices;
     std::unique_ptr<Worker> worker;
+    std::unique_ptr<Worker> standby;
     bool configured = false, paused = false;
     uint64_t requests = 0, failures = 0;
+
+    void prepare() {
+#if defined(__linux__) && defined(__x86_64__)
+        struct stat kvm{};
+        if (std::getenv("TACHYON_NO_STANDBY") || lstat("/dev/kvm",&kvm) || !S_ISCHR(kvm.st_mode)) return;
+        auto next = std::make_unique<Worker>();
+        next->start(machine,boot,"","",output.fd,log.fd,"",false,"",true);
+        standby = std::move(next);
+#endif
+    }
+    std::unique_ptr<Worker> acquire() {
+        if (standby) return std::move(standby);
+        return std::make_unique<Worker>();
+    }
 
     void record(const string& method, const string& path, int code) {
         ++requests;
@@ -30,6 +45,7 @@ struct Instance {
     }
     void configure(const string& path, J data) {
         check(!worker, "Configure logging and serial before starting the VM");
+        if (path == "/logger" || path == "/serial") standby.reset();
         int flags = O_WRONLY | O_CREAT | O_APPEND | O_NONBLOCK;
         if (path == "/logger") {
             data.fields("", "log_path level show_level show_log_origin");
@@ -70,7 +86,7 @@ struct Instance {
         check(!worker && !boot.absent(), "Expected a boot source and a stopped VM");
         string args = boot.at("boot_args").absent() ? "console=ttyS0 reboot=k panic=1 pci=off" : boot.at("boot_args").str();
         auto records = devices.board(args,metadata.absent() ? J::object() : metadata);
-        auto next = std::make_unique<Worker>();
+        auto next = acquire();
         next->start(machine,boot,args,records,output.fd,log.fd,"",false);
         worker = std::move(next);
     }
@@ -87,7 +103,7 @@ struct Instance {
         check(!worker && !configured && boot.absent() && serial.absent() && metadata.absent() && !devices.count(),
               "Load requires a fresh instance");
         bool hold = !data.get("resume_vm",false).flag();
-        auto next = std::make_unique<Worker>();
+        auto next = acquire();
         J cfg, kernel;
         Devices restored;
         Checkpoint::load(data,*next,cfg,kernel,restored,output.fd,log.fd,hold);

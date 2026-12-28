@@ -36,7 +36,7 @@ struct Smp {
         uint32_t phase = Parked;
         bool running() const { return __atomic_load_n(&phase, __ATOMIC_ACQUIRE) == Running; }
     };
-    const unsigned count = vcpu_count();
+    unsigned count = vcpu_count();
     Slot slots[MaxVcpus];
     uint32_t bus = 0;
 

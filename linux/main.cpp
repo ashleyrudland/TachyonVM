@@ -85,6 +85,9 @@ bool pending() {
 
 #ifdef TACHYON_API
 #include "smp.inc"
+#ifdef __x86_64__
+void place_copy_helper();
+#endif
 
 // The control pipe is synchronous. Defer its response, returning to KVM
 // and device polling until the copy worker has synced the initial file.
@@ -93,18 +96,96 @@ struct Preparation {
     std::thread helper;
     uint32_t done = 0;
     std::string result;
-    ~Preparation() { if (helper.joinable()) helper.join(); }
-    void start(const std::string& path, const Ram& ram) {
+    ~Preparation() {
+        if (helper.joinable()) helper.join();
+#ifdef __x86_64__
+        if (arming.joinable()) arming.join();
+#endif
+    }
+#ifdef __x86_64__
+    uint64_t map[PreparedImage::Words]{};
+    bool logged = false;
+    std::thread arming;
+    void arm(Machine& vm, const Ram& ram) {
+        if (!logged || !vm.manual_logging()) return;
+        // KVM can start with every bit set. Arm write protection gradually
+        // during boot without reading guest memory or producing a snapshot.
+        arming = std::thread([this, &vm, &ram] {
+            try { pass(vm, ram, true); }
+            catch (const std::exception&) {
+                // The actual request always retries the complete re-arm.
+            }
+        });
+    }
+    // Retire the sampled bits *before* writing each batch. Any stores that
+    // race the copy remain in the next log, even on a never-resident page.
+    unsigned pass(Machine& vm, const Ram& ram, bool initial) {
+        vm.dirty_pages(map);
+        const unsigned words = ApiDevices::memory_size() / (4096 * 64);
+        unsigned count = 0;
+        for (unsigned i = 0; i < words; ++i) count += __builtin_popcountll(map[i]);
+        if (!count || (!initial && count < 96 && vm.manual_logging())) return 0;
+        for (unsigned i = 0; i < words;) {
+            // Bound each write-protection update to 4 MiB on dense maps.
+            unsigned n = count >= 2048 ? 16 : 128;
+            if (n > words - i) n = words - i;
+            uint64_t any = 0;
+            for (unsigned j = i; j < i+n; ++j) any |= map[j];
+            if (any) {
+                if (vm.manual_logging()) vm.clear_pages(map+i, i*64, n*64);
+                if (!initial) image.patch(ram, map, i, n);
+                else if (vm.manual_logging()) {
+                    // Allow guest progress between consecutive remote TLB
+                    // invalidations. No writes need copying in this pass.
+                    const timespec t{0, 50000};
+                    nanosleep(&t, nullptr);
+                }
+            }
+            i += n;
+        }
+        return count;
+    }
+    unsigned complete(Machine& vm, const std::string& path, const CpuState& cpu, const Ram& ram) {
+        if (logged) {
+            vm.dirty_pages(map);
+            return image.finish_logged(path.c_str(), cpu, ram, map);
+        }
+        return image.complete(path.c_str(), cpu, ram);
+    }
+#endif
+    void start(const std::string& path, const Ram& ram, Machine& vm) {
         require(!helper.joinable(), "snapshot preparation in progress");
         done = 0;
-        helper = std::thread([this, path, &ram] {
+        helper = std::thread([this, path, &ram, &vm] {
             try {
+#ifdef __x86_64__
+                place_copy_helper();
+                if (arming.joinable()) arming.join();
+                if (logged) {
+                    // A failed second preparation must not retire dirty bits
+                    // needed by an older image that is still open for retry.
+                    image.begin_log();
+                    pass(vm, ram, true);
+                }
+                image.prepare(path.c_str(), ram, logged);
+                if (logged) {
+                    // Bound pre-copy work even for a saturated write stream.
+                    for (unsigned i = 0; i < 3 && pass(vm, ram, false); ++i) {}
+                    image.seal_copy();
+                }
+#else
                 image.prepare(path.c_str(), ram);
+#endif
                 result = "+";
             } catch (const std::exception& e) {
                 result = std::string("-") + e.what();
             }
             rv::publish(&done, 1);
+#ifdef __x86_64__
+            // Promptly return the HTTP acknowledgement. The deferred worker
+            // may otherwise wait a whole watchdog tick inside KVM_RUN.
+            vm.kick();
+#endif
         });
     }
     void reap(int reply) {
@@ -151,6 +232,11 @@ struct Placement {
     }
 };
 Placement cpus;
+#if defined(TACHYON_API) && defined(__x86_64__)
+// A restored guest may have reserved one logical CPU for KVM_RUN. The
+// pre-copy thread and its parallel workers should inherit the other CPUs.
+void place_copy_helper() { cpus.worker(); }
+#endif
 
 bool run_guest(Machine& vm) {
     int c = vm.run();
@@ -373,17 +459,68 @@ struct Checkpoint {
 }
 
 int main(int argc, char** argv) try {
+#if defined(TACHYON_API) && defined(__x86_64__)
+    const bool standby = argc == 4 && !std::strcmp(argv[3], "--standby");
+    require(standby || argc == 3 || argc == 6, "invalid API worker invocation");
+    bool boot = argc == 6;
+#else
     require(argc == 3 || argc == 6, "usage: tachyonvm CHECKPOINT ACK_FD [KERNEL INITRD BOOT_ARGS]");
-    const int reply = std::atoi(argv[2]);
     const bool boot = argc == 6;
+#endif
+    const int reply = std::atoi(argv[2]);
 #ifdef TACHYON_API
     drop_worker_caps();
 #endif
 #ifdef __x86_64__
     Machine vm;
+#ifdef TACHYON_API
+    // KVM_CREATE_VCPU can take several milliseconds on nested hosts. Let
+    // request parsing and snapshot validation proceed while KVM builds the
+    // board. Only the owner thread binds RAM or runs a vCPU.
+    struct Platform {
+        std::thread setup;
+        void finish() { if (setup.joinable()) setup.join(); }
+        ~Platform() { finish(); }
+    } platform;
+    if (standby) platform.setup = std::thread([&vm] {
+        try { vm.prepare_platform(); }
+        catch (const std::exception& e) {
+            std::fprintf(stderr, "prepare KVM: %s\n", e.what());
+            _exit(1);
+        }
+    });
+#endif
 #endif
     ack(reply);
     char start = command();
+#if defined(TACHYON_API) && defined(__x86_64__)
+    std::string fields[8], image;
+    char* configured[6]{};
+    if (standby) {
+        if (start == 'Q') return 0;
+        require(start == 'B' || start == 'L' || start == 'H', "missing worker configuration");
+        const auto frame = read_device_request();
+        size_t offset = 0;
+        for (auto& field : fields) {
+            auto end = frame.find('\0', offset);
+            require(end != std::string::npos, "incomplete worker configuration");
+            field = frame.substr(offset, end - offset);
+            offset = end + 1;
+        }
+        require(offset == frame.size() && !fields[0].empty() && fields[0].find('/') == std::string::npos,
+                "invalid worker configuration");
+        image = std::string(argv[1]) + "/" + fields[0];
+        configured[1] = image.data();
+        for (int i = 3; i < 6; ++i) configured[i] = fields[i + 2].data();
+        argv = configured;
+        require(!setenv("TACHYON_VCPUS",fields[1].c_str(),1) &&
+                !setenv("TACHYON_RAM_MIB",fields[2].c_str(),1) &&
+                !setenv("TACHYON_TRACK_DIRTY",fields[3].c_str(),1) &&
+                !setenv("TACHYON_WORKING_SET",fields[4].c_str(),1), "set worker configuration");
+        vm.smp.count = vcpu_count();
+        boot = start == 'B';
+    }
+#endif
 #ifdef TACHYON_API
     // Hold a restored vCPU before its first KVM_RUN, without queuing a ping.
     const bool hold = !boot && start == 'H';
@@ -406,10 +543,17 @@ int main(int argc, char** argv) try {
     bool prepare_live = boot && !std::getenv("TACHYON_ON_DEMAND");
 #ifdef TACHYON_API
     prepare_live = false;
+    const char* tracking = std::getenv("TACHYON_TRACK_DIRTY");
+    const bool log_api = tracking && !std::strcmp(tracking, "1") && !ApiDevices::count();
 #endif
     if (boot) {
         if (prepare_live) cpus.reserve();
+#ifdef TACHYON_API
+        platform.finish();
+        vm.attach(ram.data, log_api);
+#else
         vm.attach(ram.data);
+#endif
     } else {
         // Validate the snapshot alongside KVM setup. Keep the decoder's
         // mapping changes out of the vCPU and device restore path.
@@ -429,7 +573,12 @@ int main(int argc, char** argv) try {
             }
         });
         try {
+#ifdef TACHYON_API
+            platform.finish();
+            vm.attach(ram.data, log_api);
+#else
             vm.attach(ram.data);
+#endif
         } catch (...) {
             loader.allow_publication();
             prep.join();
@@ -470,8 +619,18 @@ int main(int argc, char** argv) try {
 #ifdef TACHYON_API
     Secondaries aps(vm);
     Preparation preparation;
+#ifdef __x86_64__
+    preparation.logged = log_api;
+#endif
     aps.start();
+    // The kernel changes ownership of /proc/self/pagemap on PR_SET_DUMPABLE.
+    // Read only our own present/swapped bits, under the original user and
+    // Landlock policy. A denied open still forces a complete scan.
+    retain_occupancy_reader();
     restrict_worker();
+#ifdef __x86_64__
+    if (boot) preparation.arm(vm, ram);
+#endif
     if (!hold) aps.resume();
 #endif
     ack(reply);
@@ -563,13 +722,17 @@ int main(int argc, char** argv) try {
                     require(paused != preparing, "wrong VM state for prepared snapshot");
                     loader.finish();
                     if (preparing) {
-                        preparation.start(path, ram);
+                        preparation.start(path, ram, vm);
                         continue;
                     }
                     preparation.image.validate(path.c_str());
                     if (ApiDevices::count()) devices.save();
                     vm.save(snap.saved);
+#ifdef __x86_64__
+                    auto changed = preparation.complete(vm, path, snap.saved, ram);
+#else
                     auto changed = preparation.image.complete(path.c_str(), snap.saved, ram);
+#endif
                     result = "+" + std::to_string(changed);
                     have_paused_save = true;
                 } catch (const std::exception& e) {

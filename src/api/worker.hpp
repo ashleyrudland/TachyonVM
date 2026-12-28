@@ -77,10 +77,10 @@ inline string bytes(int fd, size_t count) {
     return data;
 }
 inline void copy_bytes(int in, int out, uint64_t count) {
-    vector<char> buffer(128*1024);
+    char buffer[65536];
     while (count) {
-        auto n = std::min<uint64_t>(buffer.size(), count);
-        read_all(in, buffer.data(), n); write_all(out, buffer.data(), n);
+        auto n = std::min<uint64_t>(sizeof(buffer), count);
+        read_all(in, buffer, n); write_all(out, buffer, n);
         count -= n;
     }
 }
@@ -149,7 +149,7 @@ inline string encode(const vector<string>& parts) {
 }
 struct Worker {
     TempDir dir{scratch_root};
-    Fd state, command_fd, reply_fd;
+    Fd state, board, command_fd, reply_fd;
     pid_t pid = -1;
     string name = "image";
     Worker() { dir.scratch(state, "devices"); }
@@ -202,35 +202,53 @@ struct Worker {
     }
     void start(const J& machine, const J& boot, const string& args, const string& records,
                int output, int log, const string& ram, bool paused,
-               const string& advice = {}) {
+               const string& advice = {}, bool standby = false) {
         bool restore = !ram.empty();
         if (restore) name = leaf(ram);
         const string link = dir.path + "/target";
         Link target(link, restore ? parent(ram) : "");
         string image = link + "/" + name;
-        Fd cfg;
-        dir.scratch(cfg, "board");
-        put(cfg.fd, records); cfg.rewind(); state.rewind();
+        if (board.fd < 0) dir.scratch(board, "board");
+        put(board.fd, records); board.rewind(); state.rewind();
+        string kernel, initrd;
+        if (!restore && !standby) {
+            kernel = absolute(filename(boot.at("kernel_image_path")));
+            if (!boot.at("initrd_path").absent()) initrd = absolute(filename(boot.at("initrd_path")));
+        }
+        if (pid > 0) {
+            // The waiting worker has inherited only the two empty scratch
+            // files. Send the board after validation, before any guest runs.
+            string data;
+            for (const auto& field : vector<string>{name,machine.at("vcpu_count").value,
+                     machine.at("mem_size_mib").value,machine.at("track_dirty_pages").flag() ? "1" : "0",
+                     advice,kernel,initrd,args}) {
+                data += field;
+                data += '\0';
+            }
+            uint32_t n = data.size();
+            check(n <= 65536, "Oversized worker configuration");
+            board.reset();
+            ack();
+            command(string(restore ? paused ? "H" : "L" : "B") +
+                    string(reinterpret_cast<const char*>(&n),sizeof(n)) + data);
+            return;
+        }
         int fds[2];
         syscheck(!pipe(fds), "command pipe");
         Fd input(fds[0]); command_fd.reset(fds[1]);
         syscheck(!pipe(fds), "reply pipe");
         reply_fd.reset(fds[0]); Fd reply(fds[1]);
-        string kernel, initrd;
-        if (!restore) {
-            kernel = absolute(filename(boot.at("kernel_image_path")));
-            if (!boot.at("initrd_path").absent()) initrd = absolute(filename(boot.at("initrd_path")));
-        }
-        auto cfg_fd = to_string(cfg.fd), state_fd = to_string(state.fd), tx = to_string(reply.fd);
+        auto cfg_fd = to_string(board.fd), state_fd = to_string(state.fd), tx = to_string(reply.fd);
         pid = fork();
         syscheck(pid >= 0, "fork worker");
         if (!pid) {
             if (dup2(input.fd, 0) < 0 || (output >= 0 && dup2(output, 1) < 0) ||
                 (log >= 0 && dup2(log, 2) < 0)) _exit(126);
             command_fd.reset(); reply_fd.reset(); input.reset();
-            if (fcntl(cfg.fd, F_SETFD, 0) || fcntl(state.fd, F_SETFD, 0)) _exit(126);
+            if (fcntl(board.fd, F_SETFD, 0) || fcntl(state.fd, F_SETFD, 0)) _exit(126);
 #ifdef __linux__
-            if (setenv("TACHYON_WORKING_SET",advice.c_str(),1)) _exit(126);
+            if (setenv("TACHYON_WORKING_SET",advice.c_str(),1) ||
+                setenv("TACHYON_TRACK_DIRTY",machine.at("track_dirty_pages").flag() ? "1" : "0",1)) _exit(126);
 #else
             (void)advice;
 #endif
@@ -239,11 +257,18 @@ struct Worker {
                 setenv("TACHYON_VCPUS", machine.at("vcpu_count").value.c_str(), 1) ||
                 setenv("TACHYON_RAM_MIB", machine.at("mem_size_mib").value.c_str(), 1) ||
                 setenv("TACHYON_ON_DEMAND", "1", 1)) _exit(126);
+            if (standby) {
+                execl(executable.c_str(), executable.c_str(), link.c_str(), tx.c_str(),
+                      "--standby", (char*)nullptr);
+                _exit(127);
+            }
             execl(executable.c_str(), executable.c_str(), image.c_str(), tx.c_str(),
                   restore ? nullptr : kernel.c_str(), initrd.c_str(), args.c_str(), (char*)nullptr);
             _exit(127);
         }
         reply.reset(); input.reset();
+        if (standby) return;
+        board.reset();
         ack();
         command(restore ? paused ? "H" : "L" : "B");
     }

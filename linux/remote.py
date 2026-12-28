@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # binaries, repository history, home directory or SSH configuration.
 SOURCES = (
     "Makefile", "LICENSES/BloodVM.txt", "tests/codec.cpp", "scripts/baseline.py",
-    "src/boot.cpp", "src/boot.hpp", "src/codec.hpp", "src/shared.hpp",
+    "src/boot.cpp", "src/boot.hpp", "src/codec.hpp", "src/shared.hpp", "src/api_devices.hpp",
+    "linux/acpi.hpp", "linux/acpi_test.cpp",
     "linux/arm.cpp", "linux/arm.hpp", "linux/assets-common.sh", "linux/assets.sh",
     "linux/baselines.sh", "linux/bench.py", "linux/bench_test.py", "linux/check.py",
     "linux/driver.mk", "linux/ftlc.sh", "linux/kvm.cpp", "linux/kvm.hpp",

@@ -201,12 +201,19 @@ unsigned ApiDevices::irq(unsigned n) {
 std::string ApiDevices::boot_args(const char* args) {
     std::string result(args);
 #ifdef __x86_64__
+    // ACPI already describes every virtio slot. Only supply the legacy
+    // device arguments if the caller explicitly disabled ACPI.
+    const auto end = result.find(" -- ");
+    if ((" " + result.substr(0, end) + " ").find(" acpi=off ") == std::string::npos)
+        return result;
+    std::string devices;
     for (unsigned i = 0; i < count(); ++i) {
         char arg[80];
         std::snprintf(arg, sizeof(arg), " virtio_mmio.device=4K@0x%x:%u",
                       unsigned(Base + i * Stride), irq(i));
-        result += arg;
+        devices += arg;
     }
+    result.insert(end == std::string::npos ? result.size() : end, devices);
 #endif
     return result;
 }

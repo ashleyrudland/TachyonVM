@@ -44,7 +44,7 @@ build/linux/tachyonvm: $(KVM_SOURCES) $(KVM_HEADERS) $(KVM_FTLC) linux/driver.mk
 	$(KVM_FTLC) $(KVM_FLAGS) $(KVM_SOURCES) -o $@
 
 API_DEVICES = src/api_devices.cpp src/virtio.cpp src/memory_devices.cpp src/network_devices.cpp src/vsock.cpp
-API_HEADERS = src/api_devices.hpp src/virtio.hpp src/memory_devices.hpp src/network_devices.hpp src/vsock.hpp src/power.hpp linux/keyboard.hpp linux/restrict.hpp linux/smp.hpp linux/smp.inc linux/workingset.hpp
+API_HEADERS = src/api_devices.hpp src/virtio.hpp src/memory_devices.hpp src/network_devices.hpp src/vsock.hpp src/power.hpp linux/keyboard.hpp linux/restrict.hpp linux/smp.hpp linux/smp.inc linux/workingset.hpp linux/acpi.hpp
 build/linux/tachyonvm-api-worker: $(API_DEVICES) $(API_HEADERS) $(KVM_SOURCES) $(KVM_HEADERS) $(KVM_FTLC) linux/driver.mk | build/linux
 	$(KVM_FTLC) $(KVM_FLAGS) -DTACHYON_API $(KVM_SOURCES) $(API_DEVICES) -o $@
 
@@ -53,6 +53,9 @@ build/linux/test-codec: tests/codec.cpp src/codec.hpp src/shared.hpp $(KVM_FTLC)
 
 build/linux/test-store: linux/store.cpp linux/store_test.cpp $(KVM_HEADERS) $(KVM_FTLC) | build/linux
 	$(KVM_FTLC) $(KVM_FLAGS) linux/store.cpp linux/store_test.cpp -o $@
+
+build/linux/test-acpi: linux/acpi_test.cpp linux/acpi.hpp src/api_devices.hpp $(KVM_FTLC) | build/linux
+	$(KVM_FTLC) $(KVM_FLAGS) linux/acpi_test.cpp -o $@
 
 guest:
 	linux/assets.sh
@@ -80,8 +83,9 @@ api-network-test: api guest
 kvm-check:
 	python3 linux/check.py
 
-kvm-test: kvm build/linux/test-codec build/linux/test-store
+kvm-test: kvm build/linux/test-codec build/linux/test-store build/linux/test-acpi
 	build/linux/test-codec
+	build/linux/test-acpi
 	@d=$$(mktemp -d); test -n "$$d" || exit 1; trap 'rm -rf "$$d"' EXIT; build/linux/test-store "$$d/image"
 	python3 -B -m unittest discover -s linux -p '*_test.py'
 test: kvm-test

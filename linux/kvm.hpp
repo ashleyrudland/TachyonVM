@@ -64,9 +64,12 @@ static_assert(sizeof(CoreState) <= 64 * 1024);
 
 class Machine {
 public:
-    // Like BloodVM's open_blank, reserve only the per-process KVM instance.
-    // The monitor attaches guest RAM and creates all devices after the command.
+    // Reserve a blank KVM instance. API standby can also create an empty
+    // board and one vCPU. RAM and guest state wait for the request.
     Machine();
+#ifdef TACHYON_API
+    void prepare_platform();
+#endif
     void attach(void* ram, bool log_dirty = false);
     explicit Machine(void* ram, bool log_dirty = false);
     ~Machine();

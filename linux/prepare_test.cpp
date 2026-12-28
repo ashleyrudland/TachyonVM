@@ -74,6 +74,66 @@ int main(int argc, char** argv) try {
     prepared.prepare(stage, ram);
     check(!prepared.complete(stage, cpu, ram), "rewrote an unchanged block");
     check(!unlink(stage) && !unlink(image), "remove prepared test images");
+#ifdef __x86_64__
+    // Simulate a running pass followed by the final KVM bitmap. Include a
+    // full 64-bit run, pages straddling block boundaries, a second write
+    // to a pre-copied page, and a transition back to zero in the last page.
+    uint64_t map[PreparedImage::Words]{};
+    cpu.count = 1;
+    for (unsigned i = 1; i < MaxVcpus; ++i) cpu.cores[i] = {};
+    prepared.prepare(stage, ram, true);
+    map[2] = UINT64_MAX;
+    std::memset(ram.data + 128 * 4096, 0x7f, 64 * 4096);
+    reject([&] { prepared.patch(ram, map, PreparedImage::Words-1, 2); }, "accepted out-of-range bitmap");
+    prepared.patch(ram, map, 2, 1);
+    prepared.seal_copy();
+    map[2] = uint64_t(1) << 4;
+    ram.data[132 * 4096] = 0x46;
+    map[5] = uint64_t(3) << 31;
+    ram.data[(5 * 64 + 31) * 4096] = 0x67;
+    ram.data[(5 * 64 + 32) * 4096] = 0x68;
+    map[PreparedImage::Words-1] = uint64_t(1) << 63;
+    ram.data[RamSize - 1] = 0;
+    check(prepared.finish_logged(stage, cpu, ram, map) == 4, "incorrect dirty block count");
+    {
+        Ram fresh;
+        load_image(stage, decoded, fresh);
+        check(!std::memcmp(fresh.data, ram.data, RamSize), "dirty bitmap RAM mismatch");
+        check(!std::memcmp(&cpu, &decoded, sizeof(cpu)), "dirty bitmap CPU state mismatch");
+    }
+    check(!unlink(stage), "remove dirty bitmap test image");
+    // An external edit with a different mtime must force byte comparison,
+    // even if no guest pages have been written since the running copy.
+    prepared.prepare(stage, ram, true);
+    prepared.seal_copy();
+    fd = open(stage, O_WRONLY);
+    const timespec old[2] = {{1, 0}, {1, 0}};
+    check(fd >= 0 && pwrite(fd, "x", 1, before.st_size - 1) == 1 &&
+          !futimens(fd, old) && !close(fd), "modify sealed image");
+    std::memset(map, 0, sizeof(map));
+    check(prepared.finish_logged(stage, cpu, ram, map) == 1, "missed modified sealed payload");
+    {
+        Ram fresh;
+        load_image(stage, decoded, fresh);
+        check(!std::memcmp(fresh.data, ram.data, RamSize), "modified payload RAM mismatch");
+    }
+    check(!unlink(stage), "remove modified test image");
+    // A failed second prepare may already have cleared the old bitmap. The
+    // first inode must fall back to comparing every byte of stopped RAM.
+    prepared.prepare(stage, ram, true);
+    prepared.seal_copy();
+    prepared.begin_log();
+    reject([&] { prepared.prepare(stage, ram, true); }, "overwrote a prepared file");
+    std::memset(map, 0, sizeof(map));
+    ram.data[RamSize / 2] = 0x42;
+    check(prepared.finish_logged(stage, cpu, ram, map) == 1, "retired stale dirty bitmap");
+    {
+        Ram fresh;
+        load_image(stage, decoded, fresh);
+        check(!std::memcmp(fresh.data, ram.data, RamSize), "retry RAM mismatch");
+    }
+    check(!unlink(stage), "remove retry test image");
+#endif
     std::puts("Prepared snapshot identity, rejection, changed blocks and full RAM/CPU roundtrip passed");
 } catch (const std::exception& e) {
     std::fprintf(stderr, "prepare test: %s\n", e.what());

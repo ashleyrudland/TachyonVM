@@ -32,6 +32,9 @@ public:
 void save_bundle(const char* path, const CpuState& cpu, const Ram& ram);
 void save_image(const char* path, const CpuState& cpu, const Ram& ram, bool live);
 #ifdef TACHYON_API
+// An unprivileged, non-dumpable worker cannot reopen its own pagemap.
+// Retain a read-only handle if the inherited filesystem policy allows it.
+void retain_occupancy_reader();
 // Hold an open reference across the controller's atomic rename. The initial
 // copy is deliberately not a valid checkpoint until a paused completion.
 class PreparedImage {
@@ -41,9 +44,23 @@ public:
     PreparedImage(const PreparedImage&) = delete;
     PreparedImage& operator=(const PreparedImage&) = delete;
     ~PreparedImage();
-    void prepare(const char* path, const Ram& ram);
+    void prepare(const char* path, const Ram& ram, bool logged = false);
     void validate(const char* path) const;
     unsigned complete(const char* path, const CpuState& cpu, const Ram& ram);
+#ifdef __x86_64__
+    // KVM logs writes in 4 KiB units. Only the device-free fast path can
+    // rely solely on those bits. The generic path also covers host DMA.
+    static constexpr unsigned Words = RamSize / 4096 / 64;
+    void begin_log() { sealed = false; }
+    void patch(const Ram& ram, const uint64_t* map, unsigned first, unsigned count);
+    void seal_copy();
+    unsigned finish_logged(const char* path, const CpuState& cpu,
+                           const Ram& ram, const uint64_t* map);
+private:
+    bool present[rv::Blocks]{};
+    bool sealed = false;
+    int64_t seconds = 0, nanos = 0;
+#endif
 };
 #endif
 struct Loader {

@@ -243,6 +243,7 @@ int run(int argc, char** argv) {
     Listener listener;
     listener.bind_to(sock);
     if (!config.empty()) vm.from_file(config);
+    else vm.prepare();
     serve(vm,listener);
     return 0;
 }
