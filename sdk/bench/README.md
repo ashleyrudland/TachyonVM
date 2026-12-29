@@ -29,6 +29,41 @@ Earlier SDK revisions bundled Node.js in their default guest and ignore the imag
 
 For a first-call check, `first-start.py` runs the direct driver in a new Node.js process with an empty store for every sample. It alternates forced cold boots and default starts. Both must report `bootSource === "cold"`. With the default shell suite, `--limit-ms` checks the time from just before `Sandbox.start()` until the promise resolves. With `--suite node`, it checks the entire interval through the first JavaScript reply. In that suite the first and only command is `node -p '6*7'`. The driver rejects any result other than `42` followed by a newline, an empty error stream and a successful exit. Process launch, module imports and background template completion are outside the start timer. The host filesystem cache is left intact. Omit `--limit-ms` to record results without checking a threshold.
 
+## Staging prebuilt guest images
+
+`make sdk` already stages the read-only filesystems. When copying guest assets between machines, use the same 2 MiB write size on Linux. This can reduce page faults when executing programs from a read-only image. For example, with the other guest files in place and the transferred filesystem in a separate directory, run the following from the repository root. Set `image=node` for the optional example. Keep the destination on the same filesystem as the rest of the benchmark.
+
+```sh
+set -eu
+image=base
+store=build/sdk/x86_64
+digest=$(cat "$store/images/$image/runtime.sha256")
+file=runtime-$digest.ext4
+stage=$(mktemp -d "$store/.stage.XXXXXXXX")
+trap 'rm -f "$stage/medium" && rmdir "$stage"' EXIT
+dd if="/path/to/transferred/$file" of="$stage/medium" bs=2M conv=fsync status=none
+printf '%s  %s\n' "$digest" "$stage/medium" | sha256sum -c -
+chmod 444 "$stage/medium"
+ln "$stage/medium" "$store/$file"
+```
+
+The link step requires an empty destination. Use a fresh directory to avoid replacing the backing file of a live VM or checkpoint.
+
+## Check the release against the previous build
+
+The [512-byte write comparison](../../results/linux/write.md) pairs the native release with [df9178b](https://github.com/ashleyrudland/TachyonVM/commit/df9178b8c0bf3121a011362963133a6c2d6ee48c). Build both revisions on one host, use the same guest files, and set `PREVIOUS` to the baseline checkout. Run the following from the release checkout.
+
+```sh
+python3 -B sdk/bench/paired.py --previous "$PREVIOUS" --current . --recheck-writes --output writes.json
+python3 -B sdk/bench/p95.py writes.json --intervals
+python3 -B sdk/bench/paired.py --previous "$PREVIOUS" --current . --confirm-auto --output confirm.json
+python3 -B sdk/bench/p95.py confirm.json --intervals
+```
+
+The write schedule includes all the series below. It runs four 160-pair cold base lifecycles with alternating starting order. It also repeats two automatic shell workloads in reverse order, using one controller for the base guest and fresh controllers for the Node example. Each entry in `repeated` represents one extra block. The checks include readback before and after durable restore. The two HTTP commands below provide the separate native lifecycle comparison.
+
+The separate `--confirm-auto` run checks the two automatic workloads that showed a possible slowdown. Each of four blocks includes 160 base pairs and 100 fresh-controller pairs. The previous build starts the first and fourth blocks. The new build starts the second and third. Keep these results separate from the original sample.
+
 ## Compare both guest images
 
 See the [paired image comparison](../../results/linux/sdk-images.md), [SDK samples](../../results/linux/sdk-images.json) and [HTTP samples](../../results/linux/api-images.json). Inspect the archived measurements without starting a VM.

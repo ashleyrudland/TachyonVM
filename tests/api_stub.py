@@ -58,20 +58,29 @@ def worker():
             data = options["response"].encode()
             os.write(reply, len(data).to_bytes(4, "little") + data)
             continue
-        elif op in (b"T", b"A"):
-            size = 1 if op == b"T" else stream.read(1)[0]
-            if not 1 <= size <= (16 if sys.platform == "darwin" else 255):
+        elif op in (b"T", b"A", b"W"):
+            width = 2 if op == b"W" else 1
+            size = 1 if op == b"T" else int.from_bytes(stream.read(width), "little")
+            if op == b"W":
+                if sys.platform != "linux" or not 256 <= size <= 4096:
+                    raise ValueError("Invalid wide UART batch size")
+            elif not 1 <= size <= (16 if sys.platform == "darwin" else 255):
                 raise ValueError("Invalid UART batch size")
             data = stream.read(size)
-            if op == b"A":
-                # First a full FIFO, then only three free slots per attempt.
+            if len(data) != size:
+                raise ValueError("Truncated UART batch")
+            if op != b"T" and options["serial_backpressure"]:
+                # First a full FIFO. Leave four bytes after a wide retry
+                # so the suffix goes through a short batch and a single byte.
                 batches += 1
-                data = data[:0 if batches == 1 else 3]
-                (root / "batches").write_text(str(batches))
+                accepted = size - 4 if op == b"W" else 3
+                data = data[:0 if batches == 1 else accepted]
+            with (root / "batches").open("a") as out:
+                print(op.decode(), size, len(data), file=out)
             with (root / "serial").open("ab") as out:
                 out.write(data)
-            if op == b"A":
-                os.write(reply, bytes([len(data)]))
+            if op != b"T":
+                os.write(reply, len(data).to_bytes(width, "little"))
                 continue
         elif op not in (b"P", b"U"):
             raise ValueError(f"Unexpected worker command {op!r}")
@@ -83,6 +92,7 @@ class Client:
     device_state = None
     unlink_staging = None
     fail_start = False
+    serial_backpressure = False
     response = "+"
 
     def __init__(self, root, sock, stdin):
@@ -118,7 +128,8 @@ class Client:
     def request(self, method, route, body=None, status=None):
         options = dict(payload=self.payload.hex(), fail_start=self.fail_start, response=self.response,
                        device_state=None if self.device_state is None else self.device_state.hex(),
-                       unlink_staging=str(self.unlink_staging) if self.unlink_staging else None)
+                       unlink_staging=str(self.unlink_staging) if self.unlink_staging else None,
+                       serial_backpressure=self.serial_backpressure)
         (self.root / "options").write_text(json.dumps(options))
         payload = b"" if body is None else json.dumps(body).encode()
         headers = (f"{method} {route} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"

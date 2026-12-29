@@ -69,6 +69,8 @@ On x86-64 the default guest starts Bash from a 4.3 MiB initramfs and reads utili
 
 The SDK keeps templates separate by image and configuration. Rebuild with `make sdk` when migrating from the old single-image layout. Existing scripts that run JavaScript in the guest should select `image: "node"` explicitly.
 
+For the best startup times, build the images on the worker. The [image builder](guest/image.py) stages each read-only filesystem in 2 MiB writes so Linux can cache it in large pages. Extracting the same file from a tar archive in small blocks can slow the first command. If distributing prebuilt guests, [stage the files on the destination host](bench/README.md#staging-prebuilt-guest-images) before starting any VMs.
+
 ## Prepare a Linux worker
 
 On a new worker, `await Sandbox.start()` returns once the stock guest's first Bash process is ready to accept a command. A separate clean VM boots in the background and saves a reusable template. You can immediately use or delete the first sandbox. Its files and commands never enter the template.

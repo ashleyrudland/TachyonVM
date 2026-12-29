@@ -796,24 +796,26 @@ int main(int argc, char** argv) try {
             send_device_response(reply, result);
             continue;
         }
-        else if (op == 'T' || op == 'A') {
+        else if (op == 'T' || op == 'A' || op == 'W') {
             // Consume the whole frame even if the sender must retry later.
-            const unsigned size = op == 'T' ? 1 : static_cast<unsigned char>(command(true));
-            require(size, "empty UART batch");
-            uint8_t bytes[255];
+            unsigned size = op == 'T' ? 1 : static_cast<unsigned char>(command(true));
+            if (op == 'W') size |= static_cast<unsigned char>(command(true)) << 8;
+            uint8_t bytes[sizeof(SerialInput::bytes)];
+            require(size && size <= sizeof(bytes) && (op != 'W' || size > 255), "invalid UART batch");
             for (unsigned pos = 0; pos < size;) {
                 auto n = read(0, bytes + pos, size - pos);
                 if (n < 0 && errno == EINTR) continue;
                 require(n > 0, "truncated UART batch");
                 pos += n;
             }
-            uint8_t accepted;
+            unsigned accepted;
             {
                 BusLock lock(vm.smp);
                 accepted = vm.queue_serial(bytes, size);
             }
             if (op == 'T') accepted = accepted ? 'K' : 'F';
-            send_all(reply, &accepted, 1);
+            const uint8_t count[] = {uint8_t(accepted), uint8_t(accepted >> 8)};
+            send_all(reply, count, op == 'W' ? 2 : 1);
             continue;
         }
 #endif

@@ -37,6 +37,12 @@ Use the same x86-64 Linux KVM host for all trials. The [HTTP harness](http_bench
 
 ```sh
 make kvm-check api kvm-assets
+# v0.1.0 headline comparison, with maximum guest writes
+python3 -B linux/http_bench.py --idle-rounds 4 --runs 15 --live-rounds 20 --rates -1 --repeats 1 --dir /dev/shm --output build/linux/http-release.json
+python3 -B linux/http_report.py build/linux/http-release.json --output build/linux/http-release.md
+python3 -B linux/http_report.py results/linux/http-release.json --check results/linux/http-release.md
+
+# Earlier three-rate comparison, including preparation and Diff
 python3 -B linux/http_bench.py --idle-rounds 4 --runs 15 --live-rounds 20 --repeats 1 --prepared --dir /dev/shm --output build/linux/http.json
 python3 -B linux/http_report.py build/linux/http.json --output build/linux/http.md
 python3 -B linux/http_report.py results/linux/http.json --check results/linux/http.md
@@ -63,6 +69,10 @@ TACHYON_ON_DEMAND=1 python3 -B linux/lifecycle_test.py
 The [x86-64 test log](../results/linux/x86_64-chain.log) includes both runs and an on-demand run with the measured executable. [ARM64 functional checks](../results/linux/arm64-functional.log) cover the separate ARM guest test.
 
 ### Run a supplied binary
+
+Use the [native installer](../README.md#install) or [extract the release archive](../scripts/firecracker.md#install-the-native-monitor). Each Linux release contains two static executables, `tachyonvm-api` and `tachyonvm-api-worker`. They must stay in the same directory. The installed `tachyonvm` command starts the API server.
+
+### Earlier benchmark archive
 
 The Linux archive contains static executables under `bin/`. The [build checksums](../results/linux/builds.sha256) identify the renamed builds. The archived VM trials used the earlier binaries identified in the reports. Use the corresponding program on a matching Linux host. Use the Python harness for the native pipe protocol. For the [Firecracker lifecycle API](../scripts/firecracker.md), run `bin/tachyonvm-api-$(uname -m) --api-sock /path/to/vm.sock` with a private parent directory. The archive includes [servers](../results/linux/api-server-builds.sha256) and [workers](../results/linux/api-builds.sha256) for both architectures. Keep each pair in the same directory. Source builds produce `build/linux/tachyonvm-api` and its sibling worker.
 

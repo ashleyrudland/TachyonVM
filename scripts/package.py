@@ -7,7 +7,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOLDERS = ("LICENSES", "io", "linux", "net", "results", "scripts", "sdk", "src", "startup", "tests", "web")
-FILES = (".gitignore", "LICENSE", "Makefile", "README.md")
+FILES = (".gitignore", "LICENSE", "Makefile", "README.md", "install.sh")
 
 
 def inputs():

@@ -1,16 +1,62 @@
-# TachyonVM
+<h1 align="center">⚡️ TachyonVM</h1>
+<p align="center"><strong>A C++ microVM monitor for Linux KVM and Apple silicon.</strong><br>
+A tachyon is a hypothetical particle that travels faster than light in a vacuum.</p>
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="scripts/firecracker.md#boot-your-own-linux-image">Boot Linux</a> ·
+  <a href="#firecracker-api">Firecracker API</a> ·
+  <a href="sdk/README.md">TypeScript SDK</a> ·
+  <a href="#release-benchmarks">Benchmarks</a>
+</p>
 
-A **tachyon** is a hypothetical particle that travels faster than light in a vacuum.
+<!-- firecracker:start -->
+## Snapshot an idle VM 16.3× faster than Firecracker
 
-TachyonVM is a C++ microVM monitor for Linux KVM and Apple silicon. It can save a running Linux guest and restore it in a fresh process. The [Linux build](linux/README.md) uses FTLC. TachyonVM is [MIT licensed](LICENSE) and supports [Firecracker lifecycle and device requests](#firecracker-api) over a Unix socket.
+| Operation · p95 | Firecracker | TachyonVM | Speedup |
+|---|---:|---:|---:|
+| Create a full snapshot of an idle VM | 339.35 ms | **20.84 ms** | 16.28× |
+| Overwrite an existing full snapshot | 130.26 ms | **23.89 ms** | 5.45× |
+| First snapshot of a busy VM at maximum writes | 320.39 ms | **71.04 ms** | 4.51× |
+| Acknowledge a snapshot load | **5.52 ms** | 6.33 ms | 0.87× |
+| Process launch to load acknowledgement | **6.75 ms** | 7.14 ms | 0.95× |
+| Restore through the first guest reply | 21.19 ms | **19.65 ms** | 1.08× |
+| Rewrite 16 MiB of used memory after restore | 84.08 ms | **3.06 ms** | 27.51× |
+| Write 256 MiB of free memory after restore | 1,511.20 ms | **169.76 ms** | 8.90× |
+
+<!-- firecracker:end -->
+
+TachyonVM v0.1.0 and Firecracker 1.19.0 ran on the same x86-64 KVM host with one vCPU, 512 MiB RAM and memory-backed storage. The idle guest was already paused. The busy test includes pause, save and resume during continuous writes. [Full results including BloodVM](results/linux/http-release.md) · [Raw samples](results/linux/http-release.json)
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ashleyrudland/TachyonVM/v0.1.0/install.sh | sh
+"$HOME/.local/bin/tachyonvm" --version
+```
+
+The [installer](install.sh) verifies the SHA-256 checksum and installs **TachyonVM v0.1.0** under `~/.local` without sudo. The `--version` flag reports the Firecracker API target. Use Linux x86-64 or ARM64 with access to `/dev/kvm`, or Apple silicon with macOS 15 or later. [Manual installation](scripts/firecracker.md#install-the-native-monitor) · [Binaries and checksums](https://github.com/ashleyrudland/TachyonVM/releases/tag/v0.1.0)
+
+**Coming from Firecracker?** Start a local API server and point your client at the socket printed below.
+
+```sh
+socket="$(mktemp -d)/vm.sock"
+echo "$socket"
+"$HOME/.local/bin/tachyonvm" --api-sock "$socket" --id demo
+```
+
+TachyonVM supports [36 of 45 Firecracker v1.19 operations](#firecracker-api) over a Unix socket. Use trusted guests and clients. Review the [isolation limits](scripts/firecracker.md#isolation-and-trust) before deploying.
+
+## How it works
+
+TachyonVM can save a running Linux guest and restore it in a fresh process. The [Linux build](linux/README.md) uses FTLC. TachyonVM is [MIT licensed](LICENSE).
 
 **Bring your own Linux image.** Boot a matching kernel with an initramfs, a raw root filesystem, or both. The native monitor needs no Node.js or guest agent. Use the [native configuration file](scripts/firecracker.md#boot-your-own-linux-image) or [direct boot from TypeScript](sdk/README.md#choose-a-guest-image) to control the VM and read its serial console.
 
-Choose the build for your workload. The **benchmark monitor** is about 137 kB on Linux and runs a one-vCPU guest over a serial console. The **[C++ HTTP server and worker](#firecracker-api)** together are about 706 kB on ARM64 and 834 kB on x86-64. They support 1–8 vCPUs and snapshots with attached devices. Both builds are for trusted workloads. See [isolation and limits](scripts/firecracker.md#isolation-and-trust).
+The **[C++ HTTP server and worker](#firecracker-api)** in the Linux release total 712 KiB on ARM64 and 853 KiB on x86-64. They support 1–8 vCPUs and snapshots with attached devices. The separate **benchmark monitor** is about 137 kB on Linux and runs a one-vCPU guest over a serial console.
 
 ## Sandbox speed comparison
 
-[Command execution against Bloodbox](#bloodbox-comparison) · [Snapshots and restores against BloodVM and Firecracker](#same-host-http-comparison)
+[Command execution against Bloodbox](#bloodbox-comparison) · [Snapshots and restores against BloodVM and Firecracker](#release-benchmarks)
 
 ### Bloodbox comparison
 
@@ -81,8 +127,41 @@ These results used [TachyonVM 92b9161](https://github.com/ashleyrudland/TachyonV
 
 [Timing samples](results/linux/bloodbox.json) · [Method and reproduction steps](sdk/bench/README.md#reproduce-the-bloodbox-comparison)
 
+### Release benchmarks
+
+The [v0.1.0 comparison](results/linux/http-release.md) uses the Linux x86-64 executables in the downloadable release. TachyonVM finished first on **12 of 14 p95 timings**. Firecracker acknowledged loads sooner, both from the load request and from process launch. TachyonVM returned the first guest reply sooner in both cases.
+
+Each monitor had 60 fresh restores and 20 busy guests at maximum writes. The [earlier comparison](#same-host-http-comparison) below also covers intermediate write rates, live pre-copy and Diff snapshots. [Check the release against the previous build](results/linux/write.md).
+
 <!-- http:start -->
+Each row ranks TachyonVM v0.1.0, BloodVM v0.1.0 and Firecracker v1.19.0 by p95 in milliseconds. CPU time is shown separately from the latency score.
+
+| Release · snapshots and restores | Fastest | Second | Third |
+|---|---:|---:|---:|
+| Fresh Full snapshot | **TachyonVM 20.844** | BloodVM 63.382 | Firecracker 339.353 |
+| Overwrite Full snapshot | **TachyonVM 23.885** | BloodVM 38.253 | Firecracker 130.262 |
+| API socket ready | **TachyonVM 0.846** | Firecracker 1.315 | BloodVM 1.476 |
+| Load acknowledgement | **Firecracker 5.523** | TachyonVM 6.329 | BloodVM 6.928 |
+| First guest reply | **TachyonVM 19.653** | Firecracker 21.193 | BloodVM 21.482 |
+| Launch to load acknowledgement | **Firecracker 6.751** | TachyonVM 7.137 | BloodVM 8.164 |
+| Launch to first guest reply | **TachyonVM 20.586** | Firecracker 22.463 | BloodVM 22.877 |
+| 800 scattered accesses | **TachyonVM 6.860** | BloodVM 42.099 | Firecracker 43.726 |
+| Write 16 MiB of used memory | **TachyonVM 3.057** | BloodVM 83.134 | Firecracker 84.082 |
+| Write 256 MiB of free memory | **TachyonVM 169.756** | BloodVM 211.555 | Firecracker 1,511.202 |
+| Restore sequence CPU | **TachyonVM 247.216** | BloodVM 365.294 | Firecracker 1,693.955 |
+
+At maximum writes, elapsed time covers pause, save and resume. The guest gap is the longest interruption measured inside the VM.
+
+| Release · busy guest | Fastest | Second | Third |
+|---|---:|---:|---:|
+| Max, first guest gap | **TachyonVM 71.490** | BloodVM 134.623 | Firecracker 327.122 |
+| Max, first elapsed | **TachyonVM 71.040** | BloodVM 121.663 | Firecracker 320.388 |
+| Max, repeat guest gap | **TachyonVM 72.881** | BloodVM 121.811 | Firecracker 219.955 |
+| Max, repeat elapsed | **TachyonVM 72.840** | BloodVM 118.384 | Firecracker 216.600 |
+
 ### Same-host HTTP comparison
+
+<details><summary>Earlier builds with three write rates, live pre-copy and Diff snapshots</summary>
 
 Time from load request to first guest reply at p95, fastest first — **TachyonVM 15.00 ms**, **BloodVM 20.27 ms**, **Firecracker 20.34 ms**.
 
@@ -176,6 +255,8 @@ TachyonVM led on **10 of 10 complete p95 timings** in a second set of 60 fresh r
 [Medians, p95s and executable hashes](results/linux/http.md) · [Raw samples](results/linux/http.json) · [Reproduce on x86 KVM](linux/README.md#compare-all-three-http-apis)
 
 The comparison uses TachyonVM `e7e6ada`, [BloodVM 0.1.0](https://github.com/Deepam02/bloodvm/releases/tag/v0.1.0) and [Firecracker 1.19.0](https://github.com/firecracker-microvm/firecracker/releases/tag/v1.19.0). These timings describe local microVM operations. Hosted sandbox provisioning also includes scheduling, networking and application startup.
+
+</details>
 <!-- http:end -->
 
 ### Earlier native protocol comparison
@@ -449,11 +530,11 @@ TachyonVM implements the same **36 of 45 Firecracker v1.19 operations** as [Bloo
 
 Configure 1–8 vCPUs, 64–512 MiB of base RAM, block drives, persistent memory, entropy, vsock, ballooning and memory hotplug. Linux also supports TAP networking, guest MMDS V1 and V2, snapshot preparation and working-set hints. A paused Full snapshot saves CPU, RAM and device state. Copy external disk and pmem files while paused. Use the same build and platform for restore, then reconnect streams and repopulate metadata. See the [API guide](scripts/firecracker.md) for a runnable example and limits.
 
-Run `make api-guest-test api-smp-test api-device-test` to exercise real Linux guests. On Apple silicon, [31 paired trials](results/api-timing.md) against the previous Python frontend reduced p95 API startup from **74.36 to 7.06 ms** and p95 first guest reply after load from **13.60 to 11.08 ms**. The [current Linux comparison](results/linux/http.md) uses HTTP for all three monitors. Both Linux benchmark binaries still match their [published checksums](results/linux/builds.sha256).
+Run `make api-guest-test api-smp-test api-device-test` to exercise real Linux guests. On Apple silicon, [31 paired trials](results/api-timing.md) against the previous Python frontend reduced p95 API startup from **74.36 to 7.06 ms** and p95 first guest reply after load from **13.60 to 11.08 ms**. The [v0.1.0 Linux comparison](results/linux/http-release.md) uses HTTP for all three monitors and includes the SHA-256 hashes of the tested binaries.
 
 ## Linux KVM
 
-[HTTP comparison](results/linux/http.md) · [HTTP samples](results/linux/http.json) · [Native comparison](results/linux/summary.md) · [Setup and architecture](linux/README.md) · [SSH runner for Windows, macOS and Linux](linux/remote.md)
+[HTTP comparison](results/linux/http-release.md) · [HTTP samples](results/linux/http-release.json) · [Native comparison](results/linux/summary.md) · [Setup and architecture](linux/README.md) · [SSH runner for Windows, macOS and Linux](linux/remote.md)
 
 FTLC 0.4.28 builds the Linux monitor for x86-64 and ARM64. All three monitors ran on the same host with the same guest kernel, initramfs, memory and vCPU count. The controller and monitors ran without root or effective capabilities. Standard access to `/dev/kvm` was sufficient. No timed trial was discarded.
 

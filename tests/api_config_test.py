@@ -59,25 +59,44 @@ class DeviceRequests(unittest.TestCase):
         args, _ = self.start("console=ttyS0 -- app --flag")
         self.assertEqual(args, "console=ttyS0 root=/dev/vda ro -- app --flag")
 
-    def test_serial_backpressure_and_pause(self):
-        self.start()
-        self.request("PATCH", "/vm", state="Paused")
-        # Cross server read boundaries with every byte, including NUL and
-        # worker opcodes. End with a single-byte request.
-        data = bytes(range(256)) * 2 + b"Q"
-        self.vm.stdin.write(data)
-        self.vm.stdin.flush()
+    def check_serial(self, data):
         serial = self.vm.root / "serial"
-        time.sleep(0.05)
-        self.assertFalse(serial.exists())
-        self.request("PATCH", "/vm", state="Resumed")
         until = time.monotonic() + 5
         while not serial.exists() or serial.stat().st_size < len(data):
             if time.monotonic() >= until:
                 self.fail("Serial input stalled")
             time.sleep(0.01)
         self.assertEqual(serial.read_bytes(), data)
-        self.assertGreater(int((self.vm.root / "batches").read_text()), 1)
+        return (self.vm.root / "batches").read_text().splitlines()
+
+    @unittest.skipUnless(sys.platform == "linux", "Wide UART batches use the KVM worker")
+    def test_serial_file_write_fits_one_batch(self):
+        self.start()
+        # A v2 file write with a 512-byte payload, path and offset.
+        frame = (535).to_bytes(2, "little") + b"\x01W/tmp/bench.bin\0" + bytes(4) + bytes(range(256)) * 2
+        self.vm.stdin.write(frame)
+        self.vm.stdin.flush()
+        self.assertEqual(self.check_serial(frame), ["W 535 535"])
+        self.assertEqual(self.request("GET", "/")["state"], "Running")
+
+    def test_serial_backpressure_and_pause(self):
+        self.vm.serial_backpressure = True
+        self.start()
+        self.request("PATCH", "/vm", state="Paused")
+        # Include every byte, even NUL and worker opcodes. On Linux fill
+        # the entire input window in one atomic pipe write.
+        data = bytes(range(256)) * 16 if sys.platform == "linux" else bytes(range(256)) * 2 + b"Q"
+        self.vm.stdin.write(data)
+        self.vm.stdin.flush()
+        serial = self.vm.root / "serial"
+        time.sleep(0.05)
+        self.assertFalse(serial.exists())
+        self.request("PATCH", "/vm", state="Resumed")
+        batches = self.check_serial(data)
+        if sys.platform == "linux":
+            self.assertEqual(batches, ["W 4096 0", "W 4096 4092", "A 4 3", "T 1 1"])
+        else:
+            self.assertGreater(len(batches), 1)
         self.assertEqual(self.request("GET", "/")["state"], "Running")
 
     def test_block_root_order_limits_and_live_replacement(self):

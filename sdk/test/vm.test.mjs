@@ -303,6 +303,20 @@ test("command timeout, capture limit, and queue recovery", async t => {
   assert.equal(read, "ab");
 });
 
+test("binary writes cross the worker frame and guest chunk boundaries in order", async t => {
+  const vm = await Sandbox.start({ bootMode: "cold" });
+  t.after(() => vm.delete());
+  // The v2 header, path, NUL and offset occupy 23 bytes. Exercise both
+  // sides of the 255-byte worker threshold, then overwrite a longer file.
+  const path = "/tmp/bench.bin";
+  for (const size of [232, 233, 234, 512, 2048, 2049, 4097, 1, 0]) {
+    const data = randomBytes(size);
+    await vm.files.write(path, data);
+    assert.deepEqual(await vm.files.read(path, { format: "bytes" }), data);
+  }
+  assert.equal((await vm.run("echo done")).stdout, "done\n");
+});
+
 test("binary and empty files, guest copies, explicit host transfers and errors", async t => {
   const dir = await tempDir(t);
   const vm = await Sandbox.start();

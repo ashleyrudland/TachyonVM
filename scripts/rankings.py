@@ -14,6 +14,7 @@ from linux import http_report, report
 START = "<!-- rankings:start -->"
 END = "<!-- rankings:end -->"
 HTTP_START, HTTP_END = "<!-- http:start -->", "<!-- http:end -->"
+FC_START, FC_END = "<!-- firecracker:start -->", "<!-- firecracker:end -->"
 BOX_START, BOX_END = "<!-- bloodbox:start -->", "<!-- bloodbox:end -->"
 LABELS = {
     "answer": "Load acknowledgement", "p": "First guest reply",
@@ -145,9 +146,42 @@ def bloodbox_rankings(doc):
     return "\n".join([*lines, BOX_END])
 
 
-def http_rankings(doc, repeat):
+def firecracker_summary(doc):
+    """Keep the headline and every speedup tied to the same HTTP trials."""
+    http_report.validate(doc)
+    idle, _, full, *_ = (rows for _, rows in http_report.groups(doc))
+    timings = {row.label: dict(zip(report.NAMES, row.p95s)) for row in idle + full}
+    metrics = [
+        ("Fresh Full snapshot", "Create a full snapshot of an idle VM"),
+        ("Overwrite Full snapshot", "Overwrite an existing full snapshot"),
+        ("Max, first elapsed", "First snapshot of a busy VM at maximum writes"),
+        ("Load acknowledgement", "Acknowledge a snapshot load"),
+        ("Launch to load acknowledgement", "Process launch to load acknowledgement"),
+        ("First guest reply", "Restore through the first guest reply"),
+        ("Write 16 MiB of used memory", "Rewrite 16 MiB of used memory after restore"),
+        ("Write 256 MiB of free memory", "Write 256 MiB of free memory after restore"),
+    ]
+    table = []
+    for key, name in metrics:
+        rv, fc = (timings[key][monitor] for monitor in (report.RV, report.FC))
+        def cell(value, other):
+            label = f"{value:,.2f} ms"
+            return f"**{label}**" if value < other else label
+        table.append(f"| {name} | {cell(fc, rv)} | {cell(rv, fc)} | {fc / rv:.2f}× |")
+    first = timings["Fresh Full snapshot"]
+    factor = first[report.FC] / first[report.RV]
+    return "\n".join([
+        FC_START, f"## Snapshot an idle VM {factor:.1f}× faster than Firecracker", "",
+        "| Operation · p95 | Firecracker | TachyonVM | Speedup |", "|---|---:|---:|---:|",
+        *table, "", FC_END,
+    ])
+
+
+def http_rankings(doc, repeat, release):
     http_report.validate(doc)
     http_report.validate(repeat)
+    http_report.validate(release)
+    release_idle, release_cpu, release_busy = (rows for _, rows in http_report.groups(release))
     cfg = doc["config"]
     idle, cpu, full, diff, windows = (rows for _, rows in http_report.groups(doc))
     common = idle + full
@@ -171,7 +205,15 @@ def http_rankings(doc, repeat):
     values = ", ".join(f"**{name} {value:.2f} ms**" for value, name in ranked)
     n = cfg["idle_rounds"] * cfg["runs"]
     return "\n".join([
-        HTTP_START, "### Same-host HTTP comparison", "",
+        HTTP_START,
+        "Each row ranks TachyonVM v0.1.0, BloodVM v0.1.0 and Firecracker v1.19.0 by p95 in milliseconds. "
+        "CPU time is shown separately from the latency score.", "",
+        chart("Release · snapshots and restores", release_idle + release_cpu), "",
+        "At maximum writes, elapsed time covers pause, save and resume. The guest gap is the longest "
+        "interruption measured inside the VM.", "",
+        chart("Release · busy guest", release_busy), "",
+        "### Same-host HTTP comparison", "",
+        "<details><summary>Earlier builds with three write rates, live pre-copy and Diff snapshots</summary>", "",
         f"Time from load request to first guest reply at p95, fastest first — {values}.", "",
         f"TachyonVM led on {summary(common)} across all three monitors. Each used the same x86-64 "
         f"Linux KVM host, one vCPU, 512 MiB of guest RAM, warm tmpfs storage and the Firecracker HTTP API over a Unix socket. "
@@ -202,7 +244,7 @@ def http_rankings(doc, repeat):
         "The comparison uses TachyonVM `e7e6ada`, [BloodVM 0.1.0](https://github.com/Deepam02/bloodvm/releases/tag/v0.1.0) "
         "and [Firecracker 1.19.0](https://github.com/firecracker-microvm/firecracker/releases/tag/v1.19.0). "
         "These timings describe local microVM operations. Hosted sandbox provisioning also includes scheduling, "
-        "networking and application startup.", HTTP_END])
+        "networking and application startup.", "", "</details>", HTTP_END])
 
 
 if __name__ == "__main__":
@@ -214,9 +256,13 @@ if __name__ == "__main__":
     start = text.index(START)
     end = text.index(END, start) + len(END)
     updated = text[:start] + render() + text[end:]
+    start = updated.index(FC_START)
+    end = updated.index(FC_END, start) + len(FC_END)
+    release = read("http-release")
+    updated = updated[:start] + firecracker_summary(release) + updated[end:]
     start = updated.index(HTTP_START)
     end = updated.index(HTTP_END, start) + len(HTTP_END)
-    updated = updated[:start] + http_rankings(read("http"), read("http-repeat")) + updated[end:]
+    updated = updated[:start] + http_rankings(read("http"), read("http-repeat"), release) + updated[end:]
     start = updated.index(BOX_START)
     end = updated.index(BOX_END, start) + len(BOX_END)
     updated = updated[:start] + bloodbox_rankings(read("bloodbox")) + updated[end:]

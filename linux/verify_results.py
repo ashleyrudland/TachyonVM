@@ -66,12 +66,21 @@ def check_sdk_start(doc, *, javascript=False):
                 require(p95 < 100, f"SDK {mode}/{label} first JavaScript reply exceeded the p95 target")
 
 
-def check_guest_images(doc, *, before=False):
+def check_guest_images(doc, schedule):
     """Check paired SDK trial coverage, including slower samples."""
+    require(schedule in {"images-before", "images", "write", "write-unpacked", "write-confirm"},
+            "Unknown SDK schedule")
+    before = schedule == "images-before"
+    writes = schedule.startswith("write")
+    unpacked = schedule == "write-unpacked"
+    baseline = ("df9178b8c0bf3121a011362963133a6c2d6ee48c" if writes else
+                "65b023fe70f36780cfed2f1897950f004ab80e04")
+    if writes:
+        require(doc["fileBytes"] == 512, "Unexpected write size")
     require(doc["unit"] == "ms" and doc["warmups"] == 0 and
             doc["guest"] == dict(vcpus=1, memoryMiB=512, internet=False) and
-            doc["baseline"] == "65b023fe70f36780cfed2f1897950f004ab80e04" and
-            doc["rounds"] == 160 and doc["freshRounds"] == 100, "Unexpected guest image benchmark")
+            doc["baseline"] == baseline and doc["rounds"] == 160 and
+            (unpacked or doc["freshRounds"] == 100), "Unexpected guest image benchmark")
     shell = {"start", "first", "startToFirst", "repeat", "shell", "external", "delete"}
     node = {"start", "node", "startToNode", "delete"}
     lifecycle = shell | {"write", "read", "copy", "pause", "resume", "afterResume",
@@ -85,16 +94,24 @@ def check_guest_images(doc, *, before=False):
         expected[f"node-node-{mode}-fresh"] = node
         for image in ("base", "node"):
             expected[f"{image}-exec-{mode}-fresh"] = shell
+    repeats = ([name for name in expected if name.endswith("-fresh") or name == "node-exec-auto"]
+               if before else ["base-linux-cold"])
+    if schedule == "write":
+        repeats += ["base-exec-auto", "node-exec-auto-fresh", "base-linux-cold", "base-linux-cold"]
+    elif schedule == "write-confirm":
+        expected = {name: shell for name in ("base-exec-auto", "node-exec-auto-fresh")}
+        repeats = list(expected) * 3
+    elif unpacked:
+        expected = {name: keys for name, keys in expected.items() if name.endswith("-cold")}
+        repeats = []
     require(doc["series"].keys() == expected.keys(), "Incomplete guest image comparison")
-    repeats = ({name for name in expected if name.endswith("-fresh") or name == "node-exec-auto"}
-               if before else {"base-linux-cold"})
-    require(set(doc["repeated"]) == repeats and len(doc["repeated"]) == len(repeats), "Unexpected repeats")
+    require(sorted(doc.get("repeated", [])) == sorted(repeats), "Unexpected repeats")
     for name, metrics in expected.items():
         group = doc["series"][name]
         keys = group["metrics"]
         require(set(group) == {"metrics", "previous", "current"} and
                 len(keys) == len(metrics) and set(keys) == metrics, f"Invalid metrics in {name}")
-        pairs = (100 if name.endswith("-fresh") else 160) * (2 if name in repeats else 1)
+        pairs = (100 if name.endswith("-fresh") else 160) * (1 + repeats.count(name))
         for label in ("previous", "current"):
             require(len(group[label]) == pairs, f"Unexpected sample count in {name}")
             for row in group[label]:
@@ -106,7 +123,7 @@ def check_guest_images(doc, *, before=False):
                     if total in metrics:
                         require(sample[total] + 0.000002 >= sample[first] + sample[second],
                                 f"{name} omits part of {total}")
-        if not before and not name.endswith("-template"):
+        if not before and not unpacked and not name.endswith("-template"):
             total = "startToNode" if "startToNode" in metrics else "startToFirst"
             replies = [row[keys.index(total)] for row in group["current"]]
             p95 = statistics.quantiles(replies, n=20, method="exclusive")[18]
@@ -159,9 +176,10 @@ def check_probe(doc, env, builds):
 
 
 def verify(directory):
-    check_guest_images(json.loads((directory / "sdk-images-before.json").read_text()), before=True)
-    check_guest_images(json.loads((directory / "sdk-images.json").read_text()))
-    check_image_api(json.loads((directory / "api-images.json").read_text()))
+    for schedule in ("images-before", "images", "write", "write-unpacked", "write-confirm"):
+        check_guest_images(json.loads((directory / f"sdk-{schedule}.json").read_text()), schedule)
+    for schedule in ("images", "write"):
+        check_image_api(json.loads((directory / f"api-{schedule}.json").read_text()))
     check_sdk_start(json.loads((directory / "sdk-start.json").read_text()))
     check_sdk_start(json.loads((directory / "sdk-javascript.json").read_text()), javascript=True)
 
@@ -175,6 +193,12 @@ def verify(directory):
     env = main["environment"]
     http = json.loads((directory / "http.json").read_text())
     table("http", http_report.render(http))
+    release = json.loads((directory / "http-release.json").read_text())
+    table("http-release", http_report.render(release))
+    require(release["config"] == dict(http["config"], rates=[-1], prepared=False),
+            "Unexpected release comparison workload")
+    for key in ("bloodvm", "firecracker", "Image", "restored.cpio", "busy.cpio"):
+        require(release["sha256"][key] == http["sha256"][key], f"Unexpected release input {key}")
     for name in ("bloodvm", "firecracker"):
         require(http["sha256"][name] == env["binaries_sha256"][name], f"Unexpected HTTP baseline {name}")
     for name, digest in env["assets_sha256"].items():
@@ -233,7 +257,7 @@ def verify(directory):
         require(computed == doc, f"{name}: stale derived statistics")
         table(name, module.markdown(computed))
     status = "archived privilege flags" if group else "process credentials"
-    print(f"Verified SDK startup samples, nine reports, paired intervals, guest and monitor hashes, and {status}.")
+    print(f"Verified SDK and HTTP samples, reports, paired intervals, guest and monitor hashes, and {status}.")
 
 
 if __name__ == "__main__":

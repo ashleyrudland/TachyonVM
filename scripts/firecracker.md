@@ -2,9 +2,31 @@
 
 The [native C++ HTTP server](../src/api/main.cpp) accepts 36 operations on 25 paths in the [Firecracker v1.19 API](https://github.com/firecracker-microvm/firecracker/blob/v1.19.0/src/firecracker/swagger/firecracker.yaml). Each server manages one local VM. FTLC compiles the HTTP and JSON implementation on both platforms. Python is used by the test harness only. The [native C++ worker](../src/api_devices.cpp) handles guest memory, interrupts and device I/O. Linux builds it with FTLC. The Apple build links the monitor with Hypervisor.framework and uses FTLC for the snapshot store.
 
+## Install the native monitor
+
+The [one-line installer](../README.md#install) downloads the matching [v0.1.0 release](https://github.com/ashleyrudland/TachyonVM/releases/tag/v0.1.0) and checks its SHA-256 against the digest in the script. Set `TACHYONVM_PREFIX` to an absolute path to change the default prefix of `$HOME/.local`. The launcher lives in `bin/tachyonvm` and the versioned executables live in `lib/tachyonvm` under that prefix. Add the bin directory to your PATH to use `tachyonvm` from any directory.
+
+For manual installation, download the archive for your platform and `SHA256SUMS` into an empty directory. Select `linux-x86_64`, `linux-aarch64` or `darwin-arm64` below. Linux needs read/write access to `/dev/kvm`. The Apple silicon build requires macOS 15 or later and is ad hoc signed with the hypervisor entitlement. It is not notarized.
+
+```sh
+set -eu
+platform=linux-x86_64
+archive="tachyonvm-v0.1.0-$platform.tar.gz"
+grep -F "  $archive" SHA256SUMS > selected.sha256
+if command -v sha256sum >/dev/null; then
+    sha256sum -c selected.sha256
+else
+    shasum -a 256 -c selected.sha256
+fi
+tar -xzf "$archive"
+./tachyonvm-api --version
+```
+
+Keep `tachyonvm-api` and `tachyonvm-api-worker` together. The Mac archive also includes the required `rv-store-api` snapshot helper. The archives preserve executable permissions. The displayed version describes the Firecracker API target. The release ships the monitor only, so supply your own Linux kernel and guest filesystem.
+
 ## Boot your own Linux image
 
-Run `make api` to build the native monitor. It needs no TypeScript SDK, JavaScript runtime or special guest agent. Save this configuration as `vm.json` and set the paths to your kernel and raw root filesystem.
+Use the [prebuilt monitor](../README.md#install) or run `make api` to build it from source. It needs no TypeScript SDK, JavaScript runtime or special guest agent. Save this configuration as `vm.json` and set the paths to your kernel and raw root filesystem.
 
 ```json
 {
@@ -26,8 +48,8 @@ Use an uncompressed x86-64 Linux ELF kernel or ARM64 Linux `Image` matching the 
 
 ```sh
 run_dir=$(mktemp -d)
-api=build/tachyonvm-api
-if [ "$(uname -s)" = Linux ]; then api=build/linux/tachyonvm-api; fi
+api="$HOME/.local/bin/tachyonvm"
+# For a source build, set api=build/linux/tachyonvm-api on Linux or api=build/tachyonvm-api on macOS.
 "$api" --api-sock "$run_dir/vm.sock" --config-file vm.json
 ```
 

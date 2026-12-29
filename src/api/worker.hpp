@@ -180,19 +180,31 @@ struct Worker {
         try { put(command_fd.fd, cmd); return ack(cmd.front() == 'T'); }
         catch (...) { shutdown(); throw; }
     }
-    // The worker returns the number actually queued, so the server keeps
-    // any suffix across backpressure. HVF accepts a single FIFO per frame.
-    size_t serial_batch(const string& pending) {
 #ifdef __APPLE__
-        constexpr size_t limit = 16;
+    static constexpr size_t SerialRead = 256;
+    static constexpr size_t SerialBatch = 16; // One HVF hardware FIFO.
 #else
-        constexpr size_t limit = 255;
+    static constexpr size_t SerialRead = 4096; // One KVM input window.
+    static constexpr size_t SerialBatch = SerialRead;
 #endif
-        auto count = std::min(pending.size(), limit);
+    // Only drop the prefix queued by the worker. A short or zero reply
+    // keeps the remaining bytes ahead of any new console input.
+    size_t serial_batch(const string& pending) {
+        const auto count = std::min(pending.size(), SerialBatch);
         try {
-            put(command_fd.fd, string("A") + static_cast<char>(count) + pending.substr(0, count));
-            unsigned char accepted;
-            read_all(reply_fd.fd, &accepted, 1, true);
+            // W widens both counts to 16 bits for large Linux batches.
+            // Keep the small A frame for commands and the HVF worker.
+            const bool wide = count > 255;
+            char frame[3 + SerialBatch];
+            frame[0] = wide ? 'W' : 'A';
+            frame[1] = static_cast<char>(count);
+            if (wide) frame[2] = static_cast<char>(count >> 8);
+            const size_t header = wide ? 3 : 2;
+            std::memcpy(frame + header, pending.data(), count);
+            write_all(command_fd.fd, frame, header + count);
+            unsigned char reply[2] = {};
+            read_all(reply_fd.fd, reply, wide ? 2 : 1, true);
+            const size_t accepted = reply[0] | (reply[1] << 8);
             check(accepted <= count, "Invalid serial acknowledgement");
             return accepted;
         } catch (...) { shutdown(); throw; }

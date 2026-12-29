@@ -189,7 +189,7 @@ void serve(Instance& vm, Listener& server) {
             }
         }
         if (fds[1].revents) {
-            char buf[256];
+            char buf[Worker::SerialRead];
             auto count = read(0,buf,sizeof(buf));
             if (count > 0) pending.append(buf,count);
             else if (!count || errno!=EINTR) console = false;
