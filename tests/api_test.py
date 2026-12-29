@@ -18,24 +18,59 @@ API = ROOT / ("build/linux" if sys.platform == "linux" else "build") / "tachyonv
 
 
 class SdkBootTests(unittest.TestCase):
+    def test_sdk_boot_with_optional_read_only_image(self):
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="sdk-boot-") as tmp:
+            root = Path(tmp)
+            # The stub records the effective board and exits at the boot command.
+            binary = root / API.name
+            binary.symlink_to(API)
+            worker = root / "tachyonvm-api-worker"
+            worker.write_bytes((ROOT / "tests/api_stub.py").read_bytes())
+            worker.chmod(0o700)
+            (root / "options").write_text(json.dumps({"fail_start": True}))
+            image = root / "image"
+            with image.open("xb") as stream:
+                stream.truncate(2 << 20)
+            medium = dict(id="tools_7", path_on_host=str(image), read_only=True, root_device=False)
+            boot = dict(kernel_image_path=str(image), initrd_path=str(image), boot_args="console=null")
+            for extra in ({}, {"pmem": []}, {"pmem": [medium]}):
+                with self.subTest(extra=extra):
+                    board = {"machine-config": dict(vcpu_count=2, mem_size_mib=256),
+                             "boot-source": boot, **extra}
+                    env = dict(os.environ, TACHYON_NO_STANDBY="1", TACHYON_SDK_BOOT=json.dumps(board))
+                    launch = root / "launch"
+                    launch.unlink(missing_ok=True)
+                    result = subprocess.run([binary, "--api-sock", root / "api.sock", "--sdk-boot"],
+                                            env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                            text=True, timeout=5)
+                    self.assertTrue(launch.exists(), result.stderr)
+                    record = json.loads(launch.read_text())
+                    self.assertEqual((record["op"], record["cpus"], record["ram_mib"]), ("B", 2, 256))
+                    expected = [["pmem", "tools_7", str(image), "1"]] if extra.get("pmem") else []
+                    self.assertEqual(record["board"], expected)
+
     def test_rejects_invalid_boards_before_opening_guest_files(self):
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="sdk-boot-") as tmp:
             sock = Path(tmp) / "api.sock"
             args = [API, "--api-sock", sock, "--sdk-boot"]
             # Any attempt to open a boot file first would give a different error.
             missing = str(Path(tmp) / "absent")
-            node = dict(id="sdknode", path_on_host=missing, read_only=True, root_device=False)
+            medium = dict(id="tools_7", path_on_host=missing, read_only=True, root_device=False)
             boot = dict(kernel_image_path=missing, initrd_path=missing, boot_args="console=null")
             board = {"machine-config": dict(vcpu_count=1, mem_size_mib=512),
-                     "boot-source": boot, "pmem": [node]}
+                     "boot-source": boot, "pmem": [medium]}
             for payload, expected in [
                 (None, "Expected SDK configuration"),
                 (" " * 51201, "Expected SDK configuration"),
                 (json.dumps({**board, "network-interfaces": []}), "Unsupported field"),
                 (json.dumps({**board, "mmds-config": {}}), "Unsupported field"),
-                (json.dumps({**board, "pmem": [node, node]}), "Expected one SDK runtime"),
-                (json.dumps({**board, "pmem": [dict(node, read_only=False)]}), "read-only SDK runtime"),
-                (json.dumps({**board, "pmem": [dict(node, root_device=True)]}), "read-only SDK runtime"),
+                (json.dumps({**board, "drives": []}), "Unsupported field"),
+                (json.dumps({**board, "pmem": None}), "Expected at most one SDK image"),
+                (json.dumps({**board, "pmem": [medium, medium]}), "Expected at most one SDK image"),
+                (json.dumps({**board, "pmem": [dict(medium, id="../bad")]}), "Invalid device ID"),
+                (json.dumps({**board, "pmem": [dict(medium, id="")]}), "Invalid device ID"),
+                (json.dumps({**board, "pmem": [dict(medium, read_only=False)]}), "read-only non-root"),
+                (json.dumps({**board, "pmem": [dict(medium, root_device=True)]}), "read-only non-root"),
                 (json.dumps({**board, "boot-source": dict(boot, initrd_path=None)}), "Missing SDK guest image"),
                 (json.dumps(board), "Missing or empty boot file"),
             ]:

@@ -1,11 +1,13 @@
-import { lstatSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { checkout, integer, machineOptions, type MachineOptions } from "./machine.js";
+import { checkpointImage, guestArchive, selectStockImage } from "./images.js";
 import { Files, guestPath } from "./files.js";
 import { Store } from "./store.js";
 import { BootTemplate } from "./template.js";
 import { Transport, type LaunchOptions } from "./transport.js";
 
+export { VirtualMachine, type VirtualMachineOptions } from "./machine.js";
 export { GuestError } from "./transport.js";
 export type { Files, DirectoryEntry, FileInfo, FileType, HostFile } from "./files.js";
 
@@ -18,15 +20,9 @@ export interface IdleOptions {
   cleanupOnTimeout?: boolean;
 }
 
-export interface SandboxOptions extends IdleOptions {
-  /** Path to a built TachyonVM checkout. Defaults to the checkout containing this SDK. */
-  rootDir?: string;
-  apiPath?: string;
-  kernelPath?: string;
-  initrdPath?: string;
-  vcpus?: number;
-  memoryMiB?: number;
-  bootTimeoutMs?: number;
+export interface SandboxOptions extends IdleOptions, MachineOptions {
+  /** Installed guest profile. Defaults to the Linux base image. */
+  image?: string;
   /** Use a prepared local guest when available, require one, or force a fresh Linux boot. */
   bootMode?: "auto" | "template" | "cold";
 }
@@ -48,74 +44,14 @@ export interface CommandResult {
 
 export type SandboxState = "new" | "starting" | "running" | "paused" | "stopping" | "stopped" | "deleted";
 
-function integer(name: string, value: number, min: number, max: number): number {
-  if (!Number.isSafeInteger(value) || value < min || value > max)
-    throw new RangeError(name + " must be an integer from " + min + " to " + max);
-  return value;
-}
-
-function imageDirectory(root: string): string {
-  return join(root, "build", "sdk", process.arch === "arm64" ? "aarch64" : "x86_64");
-}
-
-// The image builder installs the checked Node filesystem under a content
-// address. Only that directory is trusted. Checkpoints can select a digest,
-// never a host path. A rebuild can publish a new digest without breaking VMs
-// that still use an earlier read-only image.
-function nodeImage(directory: string, digest: unknown) {
-  if (typeof digest !== "string" || digest.length !== 64 || !/^[a-f0-9]+$/.test(digest))
-    throw new Error("Invalid SDK Node image identifier");
-  const path = join(directory, "node-" + digest + ".ext4");
-  const file = lstatSync(path, { throwIfNoEntry: false });
-  if (!file?.isFile() || file.size !== 128 * 1024 ** 2 || (file.mode & 0o222))
-    throw new Error("Missing or unsafe read-only SDK Node image: " + digest);
-  return { path, digest };
-}
-
-function selectStockImage(config: LaunchOptions, options: SandboxOptions): void {
-  if (options.kernelPath || options.initrdPath || options.apiPath) return;
-  const directory = dirname(config.initrd);
-  const manifest = join(directory, "runtime.sha256");
-  const file = lstatSync(manifest, { throwIfNoEntry: false });
-  if (!file) return; // Existing builds contain only the self-contained cpio.
-  if (!file.isFile() || file.size !== 65) throw new Error("Invalid SDK runtime manifest");
-  const entry = readFileSync(manifest, "utf8");
-  if (!entry.endsWith("\n")) throw new Error("Invalid SDK runtime manifest");
-  config.runtime = nodeImage(directory, entry.slice(0, -1));
-  config.initrd = join(directory, "boot.cpio");
-  if (process.platform === "linux" && process.arch === "x64") {
-    // Older builds provide only the SMP kernel. Never select a uniprocessor
-    // image for a guest that was promised more than one vCPU.
-    for (const name of config.vcpus === 1 ? ["vmlinux-1", "vmlinux"] : ["vmlinux"]) {
-      const kernel = join(directory, name);
-      const image = lstatSync(kernel, { throwIfNoEntry: false });
-      if (!image) continue;
-      if (!image.isFile() || !image.size) throw new Error("Invalid SDK kernel");
-      config.kernel = kernel;
-      config.sdkKernel = true;
-      break;
-    }
-  }
-}
-
 function launchOptions(options: SandboxOptions): LaunchOptions {
   if (!["auto", "template", "cold"].includes(options.bootMode ?? "auto"))
     throw new TypeError("Invalid bootMode");
-  const mac = process.platform === "darwin" && process.arch === "arm64";
-  if (!mac && !(process.platform === "linux" && ["x64", "arm64"].includes(process.arch))) {
-    throw new Error("TachyonVM requires Apple silicon or a Linux x86-64/ARM64 KVM host");
-  }
-  const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
-  const root = resolve(options.rootDir ?? fileURLToPath(new URL("../../", import.meta.url)));
-  return {
-    api: resolve(options.apiPath ?? join(root, mac ? "build" : "build/linux", "tachyonvm-api")),
-    bundledApi: !options.apiPath,
-    kernel: resolve(options.kernelPath ?? join(root, mac ? ".assets" : ".assets/linux/" + arch, "Image")),
-    initrd: resolve(options.initrdPath ?? join(imageDirectory(root), "guest.cpio")),
-    vcpus: integer("vcpus", options.vcpus ?? 1, 1, 8),
-    memoryMiB: integer("memoryMiB", options.memoryMiB ?? 512, 64, 512),
-    bootTimeoutMs: integer("bootTimeoutMs", options.bootTimeoutMs ?? 30_000, 1, 300_000),
-  };
+  if (options.image !== undefined && options.initrdPath !== undefined)
+    throw new TypeError("Choose either image or initrdPath");
+  const config = machineOptions(options);
+  if (!config.initrd) config.initrd = guestArchive(checkout(options), options.image === undefined ? "base" : options.image);
+  return config;
 }
 
 function idleOptions(options: IdleOptions, saved?: IdleOptions) {
@@ -139,10 +75,10 @@ function checkpoint(directory: string, options: SandboxOptions) {
       (options.memoryMiB !== undefined && options.memoryMiB !== meta.memoryMiB)) {
     throw new Error("Snapshot CPU or RAM configuration does not match");
   }
-  const root = resolve(options.rootDir ?? fileURLToPath(new URL("../../", import.meta.url)));
+  const root = checkout(options);
   return {
     ...options, timeout: undefined, ...idleOptions(options, meta),
-    runtime: meta.nodeImage === undefined ? undefined : nodeImage(imageDirectory(root), meta.nodeImage),
+    runtime: checkpointImage(root, meta),
     reseed: meta.reseed === true, binary: meta.binary === true,
     vcpus: meta.vcpus as number, memoryMiB: meta.memoryMiB as number,
   };
@@ -306,6 +242,7 @@ export class Sandbox {
       if (this.#abort) throw new Error("Sandbox stopped during startup");
       this.#bootSource = "snapshot";
       let prepare: BootTemplate | undefined;
+      let prepareOnSpawn = false;
       if (!resume && !this.#options.restore) {
         selectStockImage(this.#options, overrides);
         const archive = statSync(this.#options.initrd);
@@ -313,7 +250,12 @@ export class Sandbox {
           throw new RangeError("Guest image exceeds half of memoryMiB. Increase guest RAM or use a smaller image.");
         this.#bootSource = "cold";
         const { bootMode = "auto", apiPath, kernelPath, initrdPath } = overrides;
-        if (bootMode === "template" || (bootMode === "auto" && !apiPath && !kernelPath && !initrdPath)) {
+        const automatic = bootMode === "auto" && !apiPath && !kernelPath && !initrdPath;
+        if (automatic && this.#options.sdkKernel && !BootTemplate.storeExists()) {
+          // No template can match in a new store. The bundled x86 monitor
+          // starts Linux at exec, so fingerprint the inputs while it boots.
+          prepareOnSpawn = true;
+        } else if (bootMode === "template" || automatic) {
           const template = new BootTemplate(this.#options);
           if (template.ready()) {
             this.#options.restore = template.path;
@@ -333,7 +275,10 @@ export class Sandbox {
           binary: options.binary, runtime: options.runtime };
         this.#idle = idleOptions(options);
       }
-      const vm = await Transport.start(this.#options, child => { this.#vm = child; });
+      const vm = await Transport.start(this.#options, child => {
+        this.#vm = child;
+        if (prepareOnSpawn) prepare = new BootTemplate(this.#options);
+      });
       if (this.#abort) {
         await vm.stop();
         throw new Error("Sandbox stopped during startup");
@@ -349,7 +294,11 @@ export class Sandbox {
     } catch (error) {
       await this.#vm?.stop();
       if (!this.#abort) this.#disconnected();
-      if ((error as NodeJS.ErrnoException).code === "ENOENT" && !resume)
+      const failure = error as NodeJS.ErrnoException;
+      if (failure.code === "ENOENT" && !resume && overrides.image && failure.path === this.#options.initrd)
+        throw new Error("Missing guest image '" + overrides.image + "'. Build or install it at " + failure.path,
+          { cause: error });
+      if (failure.code === "ENOENT" && !resume)
         throw new Error("Missing TachyonVM assets. Run make sdk in the checkout or set rootDir.", { cause: error });
       throw error;
     }

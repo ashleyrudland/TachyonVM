@@ -31,12 +31,12 @@ def elapsed(start):
 
 
 @contextmanager
-def adapter(root):
+def adapter(root, image):
     key = secrets.token_hex(32)
     env = {**os.environ, "COMPARISON_KEY": key}
     env.pop("BLOODBOX_API_KEY", None)
     script = Path(__file__).with_name("adapter.mjs")
-    with subprocess.Popen(["node", script, root], env=env, text=True,
+    with subprocess.Popen(["node", script, root, image], env=env, text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
         try:
             port = int(server.stdout.readline())
@@ -164,9 +164,11 @@ def main():
     parser.add_argument("--modes", default="cold,template", choices=["cold", "template", "cold,template"])
     parser.add_argument("--suite", choices=["exec", "full"], default="full",
                         help="full adds Node.js, files, durable pause and resume")
+    parser.add_argument("--image", help="TachyonVM guest (defaults to base for exec, node for full)")
     parser.add_argument("--bytes", type=int, default=512, help="Bytes transferred in each direction")
     parser.add_argument("--journal", type=Path, help="Also save each completed trial to a new JSONL file")
     args = parser.parse_args()
+    image = args.image or ("base" if args.suite == "exec" else "node")
     if args.rounds < 1 or args.warmups < 0 or not (1 <= args.bytes <= 5_000_000):
         parser.error("Invalid sample count or payload size")
     if not args.sdk and not args.bloodbox:
@@ -181,7 +183,7 @@ def main():
             name, sep, root = spec.partition("=")
             if not (sep and root and name) or name in clients:
                 parser.error("Each --sdk needs a unique NAME=CHECKOUT")
-            clients[name] = stack.enter_context(adapter(root))
+            clients[name] = stack.enter_context(adapter(root, image))
         log = stack.enter_context(args.journal.open("x")) if args.journal else None
         prep = {}
         if "template" in modes:
@@ -204,7 +206,8 @@ def main():
         for rows in results.values():
             rows["summary"] = summary(rows["samples"])
     print(json.dumps(dict(unit="ms", transport="fresh loopback urllib HTTP request through parsed reply",
-                          suite=args.suite, fileBytes=args.bytes if args.suite == "full" else None,
+                          suite=args.suite, sdkImage=image if args.sdk else None,
+                          fileBytes=args.bytes if args.suite == "full" else None,
                           rounds=args.rounds, warmups=args.warmups, prepareMs=prep, results=results,
                           p95="statistics.quantiles(n=20, method='exclusive')[18], as in Bloodbox",
                           p95Rank="nearest rank", cpus=1, memoryMiB=512, internet=False), indent=2))

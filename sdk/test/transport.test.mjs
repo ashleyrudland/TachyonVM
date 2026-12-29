@@ -41,10 +41,16 @@ createServer((req, res) => {
   const chunks = [];
   req.on("data", chunk => chunks.push(chunk));
   req.on("end", () => {
-    if (req.url === "/pmem/sdknode" || req.url === "/snapshot/load") {
+    if (req.url === "/boot-source") writeFileSync(new URL("boot", import.meta.url), Buffer.concat(chunks));
+    if (req.url === "/drives/root") {
+      const disk = JSON.parse(Buffer.concat(chunks));
+      if (mode === "writable") disk.is_read_only = false;
+      config.drives = [disk];
+    }
+    if (req.url === "/pmem/runtime" || req.url === "/snapshot/load") {
       const body = JSON.parse(Buffer.concat(chunks).toString());
       writeFileSync(new URL("setup", import.meta.url), JSON.stringify({ method: req.method, url: req.url, body }));
-      if (req.url === "/pmem/sdknode") config.pmem = [body];
+      if (req.url === "/pmem/runtime") config.pmem = [body];
     }
     if (req.url === "/vm/config" && reportedPmem !== undefined) config.pmem = reportedPmem;
     if (req.url === "/actions" || req.url === "/vm") writeFileSync(new URL("ran", import.meta.url), "");
@@ -110,6 +116,7 @@ if (binary) {
   const options = { api, kernel: "/kernel", initrd: "/initrd", vcpus: 1, memoryMiB: 512, bootTimeoutMs: 5000 };
   return {
     options,
+    boot: () => JSON.parse(readFileSync(join(dir, "boot"), "utf8")),
     setup: () => JSON.parse(readFileSync(join(dir, "setup"), "utf8")),
     ran: () => existsSync(join(dir, "ran")),
     spawned: () => existsSync(join(dir, "process")),
@@ -128,8 +135,8 @@ if (binary) {
 
 describe("local VM transport", { skip: process.platform === "win32" }, () => {
   const digest = "a".repeat(64);
-  const runtime = { digest, path: "/sdk/node-" + digest + ".ext4" };
-  const medium = { id: "sdknode", path_on_host: runtime.path, read_only: true, root_device: false };
+  const runtime = { id: "runtime", digest, path: "/sdk/runtime-" + digest + ".ext4" };
+  const medium = { id: "runtime", path_on_host: runtime.path, read_only: true, root_device: false };
   const stock = { bundledApi: true, sdkKernel: true, runtime };
 
   test("stock boot submits one native board and waits for an unprivileged agent", async t => {
@@ -152,8 +159,32 @@ describe("local VM transport", { skip: process.platform === "win32" }, () => {
     root.checkCleanup();
   });
 
+  test("a native boot without optional media has an empty device list", async t => {
+    const mock = fixture(t, "binary");
+    const vm = await mock.start({ bundledApi: true, sdkKernel: true });
+    assert.deepEqual(mock.setup().pmem, []);
+    assert.equal(await vm.rpc({ op: "ping" }, 3000), "pong");
+    await vm.stop();
+    mock.checkCleanup();
+  });
+
+  test("direct boot accepts a silent guest and requires its exact read-only root disk", async t => {
+    const direct = { bootArgs: "console=ttyS0", rootfs: "/root.ext4" };
+    const mock = fixture(t, "silent");
+    const vm = await mock.start({ direct, initrd: "" });
+    assert.equal(mock.ran(), true);
+    assert.deepEqual(mock.boot(), { kernel_image_path: "/kernel", boot_args: direct.bootArgs });
+    await vm.stop();
+    mock.checkCleanup();
+
+    const unsafe = fixture(t, "writable");
+    await assert.rejects(unsafe.start({ direct, initrd: "" }), /read-only root/);
+    assert.equal(unsafe.ran(), false);
+    unsafe.checkCleanup();
+  });
+
   test("custom launches and restores retain HTTP configuration", async t => {
-    for (const overrides of [{ bundledApi: false }, { sdkKernel: false }, { runtime: undefined }]) {
+    for (const overrides of [{ bundledApi: false }, { sdkKernel: false }]) {
       const mock = fixture(t, "binary");
       const vm = await mock.start({ ...stock, ...overrides });
       assert.equal(mock.ran(), true);
@@ -164,10 +195,10 @@ describe("local VM transport", { skip: process.platform === "win32" }, () => {
     assert.equal(restore.setup().url, "/snapshot/load");
   });
 
-  test("attaches only the read-only Node image and overrides its path before resuming", async t => {
+  test("attaches only the read-only runtime image and overrides its path before resuming", async t => {
     const boot = fixture(t, "binary");
     const vm = await boot.start({ runtime });
-    assert.deepEqual(boot.setup(), { method: "PUT", url: "/pmem/sdknode", body: medium });
+    assert.deepEqual(boot.setup(), { method: "PUT", url: "/pmem/runtime", body: medium });
     assert.equal(await vm.rpc({ op: "ping" }, 3000), "pong");
     const restore = fixture(t, "binary", [medium]);
     const clone = await restore.start({ runtime, restore: "/snapshot", binary: true, reseed: true });
@@ -192,7 +223,7 @@ describe("local VM transport", { skip: process.platform === "win32" }, () => {
       [[], { runtime, restore: "/snapshot" }],
     ]) {
       const mock = fixture(t, "binary", reported);
-      await assert.rejects(mock.start(options), /pmem configuration|read-only SDK Node image/);
+      await assert.rejects(mock.start(options), /pmem configuration|read-only SDK runtime image/);
       assert.equal(mock.ran(), false);
       mock.checkCleanup();
     }

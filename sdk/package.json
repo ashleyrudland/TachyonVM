@@ -1,7 +1,7 @@
 {
   "name": "@tachyonvm/sdk",
   "version": "0.1.0",
-  "description": "Local Linux microVMs for TypeScript and Node.js",
+  "description": "TypeScript SDK for local Linux microVMs",
   "type": "module",
   "license": "MIT",
   "private": true,
@@ -17,6 +17,8 @@
     "template": "node --input-type=module -e \"import { Sandbox } from '@tachyonvm/sdk'; await Sandbox.prepare()\"",
     "timing": "npm run check --silent && node .test-build/examples/timing.js",
     "example": "npm run check && node .test-build/examples/quickstart.js",
+    "example:linux": "npm run check && node .test-build/examples/linux.js",
+    "example:node": "npm run check && node .test-build/examples/node.js",
     "example:files": "npm run check && node .test-build/examples/files.js",
     "example:snapshot": "npm run check && node .test-build/examples/snapshot.js"
   },

@@ -13,17 +13,23 @@ const { values } = parseArgs({ options: {
   warmups: { type:'string', default:'0' },
   modes: { type:'string', default:'cold,template' },
   suite: { type:'string', default:'full' },
+  image: { type:'string' },
   bytes: { type:'string', default:'512' },
 } });
 const rounds = Number(values.rounds), warmups = Number(values.warmups), bytes = Number(values.bytes);
 const modes = values.modes.split(',');
 if (![rounds, warmups, bytes].every(Number.isSafeInteger) || rounds < 1 || warmups < 0 || bytes < 1 ||
-    bytes > 5_000_000 || !['full','exec','node'].includes(values.suite) || !values.sdk?.length ||
+    bytes > 5_000_000 || !['full','linux','exec','node'].includes(values.suite) || !values.sdk?.length ||
     !['auto', 'cold', 'template', 'cold,template'].includes(values.modes)) {
-  throw Error('Usage: node direct.mjs --sdk NAME=CHECKOUT [--sdk NAME=CHECKOUT ...] [--rounds 30] [--warmups 0] [--modes auto|cold|template|cold,template] [--suite full|exec|node] [--bytes 512]');
+  throw Error('Usage: node direct.mjs --sdk NAME=CHECKOUT [--sdk NAME=CHECKOUT ...] [--rounds 30] [--warmups 0] [--modes auto|cold|template|cold,template] [--suite full|linux|exec|node] [--image NAME] [--bytes 512]');
 }
+const linux = values.suite === 'linux';
+const lifecycle = linux || values.suite === 'full';
+const image = values.image ?? (linux || values.suite === 'exec' ? 'base' : 'node');
 const payload = randomBytes(bytes);
-const script = "console.log(6 * 7)\n";
+const script = linux ? 'echo $((6 * 7))\n' : 'console.log(6 * 7)\n';
+const source = linux ? '/tmp/answer.sh' : '/tmp/answer.js';
+const destination = linux ? '/tmp/run.sh' : '/tmp/run.js';
 const file = '/tmp/bench.bin';
 const clients = [];
 const names = new Set();
@@ -33,7 +39,7 @@ for (const spec of values.sdk) {
   names.add(name);
   const rootDir = resolve(spec.slice(split + 1));
   const { Sandbox } = await import(pathToFileURL(join(rootDir, 'sdk/dist/index.js')));
-  clients.push({ name, Sandbox, options:{ rootDir, vcpus:1, memoryMiB:512 } });
+  clients.push({ name, Sandbox, options:{ rootDir, image, vcpus:1, memoryMiB:512 } });
 }
 
 function check(result, expected) {
@@ -66,21 +72,23 @@ async function trial({ Sandbox, options }, bootMode) {
     check(await timed('repeat', () => vm.run('echo hi')), 'hi\n');
     check(await timed('shell', () => vm.run('x=6; y=7; printf \'%s\\n\' "$((x * y))"')), '42\n');
     check(await timed('external', () => vm.run('uname -s')), 'Linux\n');
-    if (values.suite === 'full') {
-      check(await timed('node', () => vm.run("node -e 'console.log(6*7)'")), '42\n');
+    if (lifecycle) {
+      if (linux) check(await timed('bash', () => vm.run("bash -c 'echo $((6*7))'")), '42\n');
+      else check(await timed('node', () => vm.run("node -e 'console.log(6*7)'")), '42\n');
       await timed('write', () => vm.files.write(file, payload));
       const data = await timed('read', () => vm.files.read(file, {format:'bytes'}));
       if (!payload.equals(data)) throw Error('File mismatch');
-      await vm.files.write('/tmp/answer.js', script);
-      await timed('copy', () => vm.files.copy('/tmp/answer.js', '/tmp/run.js'));
+      await vm.files.write(source, script);
+      await timed('copy', () => vm.files.copy(source, destination));
       await timed('pause', () => vm.pause());
       const beginResume = performance.now();
-      const restored = await timed('resume', () => Sandbox.resume(vm.sandboxId, options));
+      const restored = await timed('resume', () => Sandbox.resume(vm.sandboxId, {rootDir:options.rootDir}));
       const afterResume = await timed('afterResume', () => restored.run('echo hi'));
       times.resumeToFirst = performance.now() - beginResume;
       check(afterResume, 'hi\n');
       if (restored.bootSource !== 'snapshot') throw Error('Expected a durable snapshot');
-      check(await timed('nodeAfterResume', () => restored.run('node /tmp/run.js')), '42\n');
+      if (linux) check(await timed('bashAfterResume', () => restored.run('bash /tmp/run.sh')), '42\n');
+      else check(await timed('nodeAfterResume', () => restored.run('node /tmp/run.js')), '42\n');
       if (!payload.equals(await restored.files.read(file, {format:'bytes'}))) throw Error('Restored file mismatch');
       await timed('memoryPause', () => restored.pause({mode:'memory'}));
       await timed('memoryResume', () => restored.resume());
@@ -144,7 +152,7 @@ try {
 }
 console.log(JSON.stringify({
   unit:'ms', transport:'performance.now() immediately before SDK call through promise resolution',
-  suite:values.suite, fileBytes:values.suite === 'full' ? bytes : null, rounds, warmups, prepareMs, results,
+  suite:values.suite, sdkImage:image, fileBytes:lifecycle ? bytes : null, rounds, warmups, prepareMs, results,
   p95:'statistics.quantiles(n=20, method=exclusive)[18], as in Bloodbox', p95Rank:'nearest rank',
   cpus:1, memoryMiB:512, internet:false,
 }, null, 2));

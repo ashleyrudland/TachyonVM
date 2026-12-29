@@ -4,6 +4,8 @@ A **tachyon** is a hypothetical particle that travels faster than light in a vac
 
 TachyonVM is a C++ microVM monitor for Linux KVM and Apple silicon. It can save a running Linux guest and restore it in a fresh process. The [Linux build](linux/README.md) uses FTLC. TachyonVM is [MIT licensed](LICENSE) and supports [Firecracker lifecycle and device requests](#firecracker-api) over a Unix socket.
 
+**Bring your own Linux image.** Boot a matching kernel with an initramfs, a raw root filesystem, or both. The native monitor needs no Node.js or guest agent. Use the [native configuration file](scripts/firecracker.md#boot-your-own-linux-image) or [direct boot from TypeScript](sdk/README.md#choose-a-guest-image) to control the VM and read its serial console.
+
 Choose the build for your workload. The **benchmark monitor** is about 137 kB on Linux and runs a one-vCPU guest over a serial console. The **[C++ HTTP server and worker](#firecracker-api)** together are about 706 kB on ARM64 and 834 kB on x86-64. They support 1–8 vCPUs and snapshots with attached devices. Both builds are for trusted workloads. See [isolation and limits](scripts/firecracker.md#isolation-and-trust).
 
 ## Sandbox speed comparison
@@ -398,11 +400,11 @@ Use trusted guest images, clients and checkpoints. For Linux API workers, Tachyo
 
 On Linux x86-64 or ARM64, run `make test` to build and check the codec and snapshot store. Run `make kvm-check` to verify access to `/dev/kvm`. See the [Linux instructions](linux/README.md) for dependencies, supported hosts and full guest tests. On Apple silicon, follow the [macOS instructions](#apple-silicon-and-hypervisorframework).
 
-On Apple silicon, `make node-demo` boots Linux in TachyonVM and evaluates `6 * 7` in Node.js. Use the [serial console and benchmark guide](web/node.md) to send more commands, restore a ready guest or compare the image formats. See [CPU and RAM limits](scripts/firecracker.md#cpu-and-memory-limits) for configuration and enforcement.
+As an optional JavaScript example on Apple silicon, `make node-demo` boots Linux in TachyonVM and evaluates `6 * 7` in Node.js. Use the [serial console and benchmark guide](web/node.md) to send more commands, restore a ready guest or compare the image formats. See [CPU and RAM limits](scripts/firecracker.md#cpu-and-memory-limits) for configuration and enforcement.
 
 ### Local TypeScript SDK
 
-Run `make sdk-demo` to try the [TypeScript SDK](sdk/README.md). On a worker with no template, `Sandbox.start()` boots Linux and returns when the guest accepts commands. A separate clean VM saves a template for future starts in the background. To have a template ready before the first request, run `make sdk-prepare` on each worker under the account that will launch sandboxes.
+Run `make sdk-demo` to try the [TypeScript SDK](sdk/README.md). The default sandbox includes Bash, Linux utilities and a small agent for commands and files. On a worker with no template, `Sandbox.start()` boots Linux and returns when the guest accepts commands. A separate clean VM saves a template for future starts in the background. To have a template ready before the first request, run `make sdk-prepare` on each worker under the account that will launch sandboxes.
 
 ```ts
 import { Sandbox } from "@tachyonvm/sdk";
@@ -410,13 +412,13 @@ import { Sandbox } from "@tachyonvm/sdk";
 const vm = await Sandbox.start({ timeoutMs: 60_000, cleanupOnTimeout: false });
 const { sandboxId } = vm;
 try {
-  await vm.files.write("/tmp/answer.js", "console.log(6 * 7)");
-  await vm.files.copy("/tmp/answer.js", "/tmp/run.js");
+  await vm.files.write("/tmp/answer.sh", "echo $((6 * 7))\n");
+  await vm.files.copy("/tmp/answer.sh", "/tmp/run.sh");
   await vm.pause();
 
-  // You can also resume by ID from a later Node.js process.
+  // You can also resume by ID from a later controller process.
   const resumed = await Sandbox.resume(sandboxId);
-  const result = await resumed.run("node /tmp/run.js");
+  const result = await resumed.run("bash /tmp/run.sh");
   if (result.exitCode !== 0) throw new Error(result.stderr);
   console.log(result.stdout.trim()); // 42
 } finally {
@@ -424,7 +426,11 @@ try {
 }
 ```
 
-Without an idle timeout, a sandbox runs until you stop it. By default, idle shutdown saves the VM so you can resume by ID. Set `cleanupOnTimeout: true` to delete it instead. [Installation and API](sdk/README.md) · [File transfers](sdk/examples/files.ts) · [Snapshot restore](sdk/examples/snapshot.ts)
+For the [Node.js example](sdk/examples/node.ts), build the optional image with `make sdk-node-image` and select it with `Sandbox.start({ image: "node" })`. Node.js runs on the host for the TypeScript SDK. The base Linux guest contains no JavaScript runtime.
+
+Without an idle timeout, a sandbox runs until you stop it. By default, idle shutdown saves the VM so you can resume by ID. Set `cleanupOnTimeout: true` to delete it instead.
+
+[Installation and API](sdk/README.md) · [File transfers](sdk/examples/files.ts) · [Snapshot restore](sdk/examples/snapshot.ts) · [Linux guest benchmarks](results/linux/sdk-images.md)
 
 ## Firecracker API
 

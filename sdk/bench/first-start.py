@@ -13,9 +13,11 @@ parser.add_argument("--sdk", type=Path, default=Path.cwd())
 parser.add_argument("--rounds", type=int, default=100)
 parser.add_argument("--suite", choices=("exec", "node"), default="exec",
                     help="Check shell execution or run JavaScript as the first command")
+parser.add_argument("--image", help="TachyonVM guest (defaults to base for exec, node for JavaScript)")
 parser.add_argument("--limit-ms", type=float,
                     help="Limit both p95s for start (exec) or startup through the JavaScript reply (node)")
 args = parser.parse_args()
+image = args.image or ("base" if args.suite == "exec" else "node")
 if args.rounds < 19:
     parser.error("Use at least 19 trials for exclusive p95")
 if args.limit_ms is not None and not (0 < args.limit_ms < math.inf):
@@ -26,7 +28,7 @@ for i in range(args.rounds):
     print(f"Round {i + 1}/{args.rounds}", file=sys.stderr)
     for mode in (("auto", "cold") if i % 2 else ("cold", "auto")):
         command = ["node", str(driver), "--sdk", f"current={args.sdk.resolve()}",
-                   "--modes", mode, "--suite", args.suite, "--rounds", "1"]
+                   "--modes", mode, "--suite", args.suite, "--image", image, "--rounds", "1"]
         run = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if run.returncode:
             sys.exit(run.stderr or "Node.js benchmark failed")
@@ -42,7 +44,7 @@ def stats(samples, key):
 
 report = {mode: {"samples": samples, "summary": {k: stats(samples, k) for k in samples[0]}}
           for mode, samples in results.items()}
-print(json.dumps({"unit": "ms", "rounds": args.rounds, "results": report}, indent=2))
+print(json.dumps({"unit": "ms", "rounds": args.rounds, "sdkImage": image, "results": report}, indent=2))
 if args.limit_ms is not None:
     metric = "startToNode" if args.suite == "node" else "start"
     for mode, data in report.items():

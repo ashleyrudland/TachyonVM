@@ -44,14 +44,20 @@ class DeviceRequests(unittest.TestCase):
         self.assertTrue(self.vm.commands, "Expected a worker device command")
         self.assertEqual(self.vm.commands[-1], [str(arg) for arg in args])
 
-    def start(self):
+    def start(self, boot_args="console=ttyS0"):
         self.request("PUT", "/boot-source", kernel_image_path=self.file("Image", 64),
-                     boot_args="console=ttyS0")
+                     boot_args=boot_args)
         self.request("PUT", "/actions", action_type="InstanceStart")
         self.assertEqual(self.request("GET", "/")["state"], "Running")
         launch = self.vm.launch
         self.assertEqual((launch["op"], launch["cpus"], launch["ram_mib"]), ("B", 1, 256))
         return launch["args"], launch["board"]
+
+    def test_disk_root_options_precede_init_arguments(self):
+        self.request("PUT", "/drives/root", drive_id="root", path_on_host=self.disk,
+                     is_root_device=True, is_read_only=True)
+        args, _ = self.start("console=ttyS0 -- app --flag")
+        self.assertEqual(args, "console=ttyS0 root=/dev/vda ro -- app --flag")
 
     def test_serial_backpressure_and_pause(self):
         self.start()

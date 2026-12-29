@@ -66,6 +66,67 @@ def check_sdk_start(doc, *, javascript=False):
                 require(p95 < 100, f"SDK {mode}/{label} first JavaScript reply exceeded the p95 target")
 
 
+def check_guest_images(doc, *, before=False):
+    """Check paired SDK trial coverage, including slower samples."""
+    require(doc["unit"] == "ms" and doc["warmups"] == 0 and
+            doc["guest"] == dict(vcpus=1, memoryMiB=512, internet=False) and
+            doc["baseline"] == "65b023fe70f36780cfed2f1897950f004ab80e04" and
+            doc["rounds"] == 160 and doc["freshRounds"] == 100, "Unexpected guest image benchmark")
+    shell = {"start", "first", "startToFirst", "repeat", "shell", "external", "delete"}
+    node = {"start", "node", "startToNode", "delete"}
+    lifecycle = shell | {"write", "read", "copy", "pause", "resume", "afterResume",
+                         "resumeToFirst", "memoryPause", "memoryResume", "afterMemoryResume"}
+    expected = {"base-exec-auto": shell, "node-exec-auto": shell}
+    for mode in ("cold", "template"):
+        expected["node-node-" + mode] = node
+        expected["node-full-" + mode] = lifecycle | {"node", "nodeAfterResume"}
+        expected["base-linux-" + mode] = lifecycle | {"bash", "bashAfterResume"}
+    for mode in ("cold", "auto"):
+        expected[f"node-node-{mode}-fresh"] = node
+        for image in ("base", "node"):
+            expected[f"{image}-exec-{mode}-fresh"] = shell
+    require(doc["series"].keys() == expected.keys(), "Incomplete guest image comparison")
+    repeats = ({name for name in expected if name.endswith("-fresh") or name == "node-exec-auto"}
+               if before else {"base-linux-cold"})
+    require(set(doc["repeated"]) == repeats and len(doc["repeated"]) == len(repeats), "Unexpected repeats")
+    for name, metrics in expected.items():
+        group = doc["series"][name]
+        keys = group["metrics"]
+        require(set(group) == {"metrics", "previous", "current"} and
+                len(keys) == len(metrics) and set(keys) == metrics, f"Invalid metrics in {name}")
+        pairs = (100 if name.endswith("-fresh") else 160) * (2 if name in repeats else 1)
+        for label in ("previous", "current"):
+            require(len(group[label]) == pairs, f"Unexpected sample count in {name}")
+            for row in group[label]:
+                require(len(row) == len(keys) and all(type(v) in (int, float) and math.isfinite(v) and v > 0
+                                                       for v in row), f"Invalid sample in {name}")
+                sample = dict(zip(keys, row))
+                for total, first, second in (("startToFirst", "start", "first"), ("startToNode", "start", "node"),
+                                             ("resumeToFirst", "resume", "afterResume")):
+                    if total in metrics:
+                        require(sample[total] + 0.000002 >= sample[first] + sample[second],
+                                f"{name} omits part of {total}")
+        if not before and not name.endswith("-template"):
+            total = "startToNode" if "startToNode" in metrics else "startToFirst"
+            replies = [row[keys.index(total)] for row in group["current"]]
+            p95 = statistics.quantiles(replies, n=20, method="exclusive")[18]
+            require(p95 < 100, f"{name} first reply exceeded the 100 ms p95 target")
+
+
+def check_image_api(api):
+    fields = {"API ready", "Start to guest ready", "Pause acknowledgement", "Full snapshot",
+              "Resume acknowledgement", "Load acknowledgement", "First guest reply",
+              "Scattered access", "16 MiB write", "256 MiB write", "CPU time"}
+    require(set(api) == {"previous", "current"}, "Unexpected HTTP comparison")
+    for arm in api.values():
+        require(len(arm) == 200, "Missing HTTP samples")
+        for row in arm:
+            require(set(row) == fields and all(type(v) in (int, float) and math.isfinite(v) and v > 0
+                                               for v in row.values()), "Invalid HTTP timing")
+            require(row["Load acknowledgement"] <= row["First guest reply"] <= row["Scattered access"]
+                    <= row["16 MiB write"] <= row["256 MiB write"], "Invalid HTTP timing order")
+
+
 def check_credentials(name, doc, uid):
     records = doc["process_credentials"]
     require(records and all(records.values()), f"{name}: missing monitor credentials")
@@ -98,6 +159,9 @@ def check_probe(doc, env, builds):
 
 
 def verify(directory):
+    check_guest_images(json.loads((directory / "sdk-images-before.json").read_text()), before=True)
+    check_guest_images(json.loads((directory / "sdk-images.json").read_text()))
+    check_image_api(json.loads((directory / "api-images.json").read_text()))
     check_sdk_start(json.loads((directory / "sdk-start.json").read_text()))
     check_sdk_start(json.loads((directory / "sdk-javascript.json").read_text()), javascript=True)
 

@@ -8,6 +8,7 @@ import { connect, type Socket } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { encodeRequest, decodeReply } from "./protocol.js";
+import { imageMetadata, type RuntimeImage } from "./images.js";
 import { saveTogether } from "./store.js";
 
 export type LaunchOptions = {
@@ -18,8 +19,10 @@ export type LaunchOptions = {
   /** The bundled server has a fixed acknowledgement for PATCH /vm. */
   bundledApi?: boolean;
   initrd: string;
-  /** Immutable Node image paired with the small stock initramfs. */
-  runtime?: { path: string; digest: string };
+  /** Optional immutable medium paired with a named guest image. */
+  runtime?: RuntimeImage;
+  /** No SDK handshake. Expose only the caller's boot files and optional read-only disk. */
+  direct?: { bootArgs: string; rootfs?: string };
   vcpus: number;
   memoryMiB: number;
   bootTimeoutMs: number;
@@ -68,20 +71,20 @@ function parse(data: Uint8Array): Message {
 }
 
 function stockBoot(opts: LaunchOptions): boolean {
-  return !!(opts.bundledApi && opts.sdkKernel && opts.runtime && !opts.restore);
+  return !!(opts.bundledApi && opts.sdkKernel && !opts.restore && !opts.direct);
 }
 
 function bootConfig(opts: LaunchOptions) {
   return {
     "machine-config": { vcpu_count: opts.vcpus, mem_size_mib: opts.memoryMiB },
     pmem: opts.runtime ? [{
-      id: "sdknode", path_on_host: opts.runtime.path, read_only: true, root_device: false,
+      id: opts.runtime.id, path_on_host: opts.runtime.path, read_only: true, root_device: false,
     }] : [],
     "boot-source": {
-      kernel_image_path: resolve(opts.kernel), initrd_path: resolve(opts.initrd),
+      kernel_image_path: resolve(opts.kernel), initrd_path: opts.initrd ? resolve(opts.initrd) : undefined,
       // PID 1 uses ttyS0 directly. The SDK kernel needs no serial printk
       // console and discovers CPUs and devices without ACPI.
-      boot_args: (opts.sdkKernel
+      boot_args: opts.direct?.bootArgs ?? (opts.sdkKernel
         ? "console=null loglevel=0 acpi=off io_delay=none random.trust_cpu=on" +
           (opts.vcpus === 1 ? " noapic" : "")
         : "console=ttyS0 quiet") +
@@ -97,7 +100,17 @@ function validate(config: Message, options: LaunchOptions): void {
       machine.mem_size_mib !== options.memoryMiB) {
     throw new Error("VM CPU or RAM configuration does not match the requested sandbox");
   }
-  for (const key of ["drives", "network-interfaces", "device-passthrough"]) {
+  const drives = config.drives;
+  const rootfs = options.direct?.rootfs;
+  if (!Array.isArray(drives) || drives.length !== (rootfs ? 1 : 0))
+    throw new Error("Unexpected drives configuration");
+  if (rootfs) {
+    const disk = drives[0];
+    if (!object(disk) || disk.drive_id !== "root" || disk.path_on_host !== rootfs ||
+        disk.is_read_only !== true || disk.is_root_device !== true || disk.partuuid != null)
+      throw new Error("Expected the read-only root filesystem");
+  }
+  for (const key of ["network-interfaces", "device-passthrough"]) {
     if (!Array.isArray(config[key]) || config[key].length !== 0) {
       throw new Error("Expected an empty " + key + " array");
     }
@@ -107,9 +120,9 @@ function validate(config: Message, options: LaunchOptions): void {
     throw new Error("Unexpected pmem configuration");
   if (options.runtime) {
     const device = media[0];
-    if (!object(device) || device.id !== "sdknode" || device.read_only !== true ||
+    if (!object(device) || device.id !== options.runtime.id || device.read_only !== true ||
         device.root_device !== false || device.path_on_host !== options.runtime.path)
-      throw new Error("Expected the read-only SDK Node image");
+      throw new Error("Expected the read-only SDK runtime image");
   }
   for (const key of ["vsock", "mmds-config", "balloon", "memory-hotplug", "entropy"]) {
     if (config[key] !== null) throw new Error("Unexpected guest device or metadata: " + key);
@@ -203,7 +216,7 @@ export class Transport {
   readonly pid: number;
   canReseed = false;
   private binary = false;
-  private runtimeDigest?: string;
+  private runtime?: RuntimeImage;
   private bundledApi = false;
   private stateSocket?: Socket;
   private readonly agent = new Agent({ keepAlive: true, maxSockets: 1, timeout: 10_000 });
@@ -269,6 +282,8 @@ export class Transport {
     }
   }
 
+  get stdin() { return this.child.stdin; }
+  get stdout() { return this.child.stdout; }
   get closed(): Promise<void> { return this.exited; }
 
   get alive(): boolean {
@@ -324,8 +339,8 @@ export class Transport {
   }
 
   private async boot(opts: LaunchOptions): Promise<void> {
-    this.runtimeDigest = opts.runtime?.digest;
-    this.bundledApi = opts.bundledApi === true && opts.runtime !== undefined;
+    this.runtime = opts.runtime;
+    this.bundledApi = opts.bundledApi === true;
     while (!stockBoot(opts)) {
       try {
         await this.http("GET", "/");
@@ -341,7 +356,7 @@ export class Transport {
       await this.http("PUT", "/snapshot/load", {
         snapshot_path: join(dir, "state"), resume_vm: false,
         mem_backend: { backend_type: "File", backend_path: join(dir, "memory") },
-        pmem_overrides: opts.runtime ? [{ id: "sdknode", path_on_host: opts.runtime.path }] : undefined,
+        pmem_overrides: opts.runtime ? [{ id: opts.runtime.id, path_on_host: opts.runtime.path }] : undefined,
       });
       validate(await this.http("GET", "/vm/config"), opts);
       // The VMM reads serial input only when running. Queue the handshake as
@@ -359,11 +374,17 @@ export class Transport {
     if (!stockBoot(opts)) {
       const config = bootConfig(opts);
       await this.http("PUT", "/machine-config", config["machine-config"]);
-      if (config.pmem.length) await this.http("PUT", "/pmem/sdknode", config.pmem[0]);
+      if (config.pmem.length) await this.http("PUT", "/pmem/" + config.pmem[0].id, config.pmem[0]);
+      if (opts.direct?.rootfs) {
+        await this.http("PUT", "/drives/root", {
+          drive_id: "root", path_on_host: opts.direct.rootfs, is_root_device: true, is_read_only: true,
+        });
+      }
       await this.http("PUT", "/boot-source", config["boot-source"]);
       validate(await this.http("GET", "/vm/config"), opts);
       await this.http("PUT", "/actions", { action_type: "InstanceStart" });
     }
+    if (opts.direct) return; // Leave every byte on the guest console for the caller.
     // Linux may emit diagnostics before PID 1 configures the raw console.
     let bytes = 0;
     for (let i = 0; i < 128; i++) {
@@ -490,7 +511,7 @@ export class Transport {
           snapshot_type: "Full", mem_file_path: join(dir, "memory"), snapshot_path: join(dir, "state"),
         }),
         writeFile(join(dir, "sdk.json"), JSON.stringify({
-          ...metadata, binary: this.binary, nodeImage: this.runtimeDigest,
+          ...metadata, binary: this.binary, ...imageMetadata(this.runtime),
         }), { mode: 0o600, flag: "wx", flush: true }),
       );
     } catch (error) {

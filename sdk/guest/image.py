@@ -16,7 +16,7 @@ def check_elf(data, machine, name):
         raise ValueError(f"Wrong Linux guest architecture or format for {name}")
 
 
-def build(arch, source, init, bash, output, *, external_node=False):
+def build(arch, source, init, bash, output, *, external_program=None):
     machine, loader = TARGETS[arch]
     check_elf(init, machine, "init")
     check_elf(bash, machine, "bash-static")
@@ -24,14 +24,14 @@ def build(arch, source, init, bash, output, *, external_node=False):
     # Never unpack the tar onto the host. Only the selected ELF binaries and
     # libraries enter the guest. Discard container paths, modes and ownership.
     for member in source:
-        name = "usr/bin/node" if member.name == "usr/local/bin/node" else member.name
+        name = re.sub(r"^usr/local/bin/", "usr/bin/", member.name)
         allowed = re.fullmatch(r"(usr/bin|lib/[\w-]+-linux-gnu)/[\w+.-]+", name)
         if (not member.isfile() or name in files or name in ("usr/bin/bash", "usr/bin/sh")
                 or name.split("/")[-1] in (".", "..")
                 or (not allowed and name != loader)):
             raise ValueError(f"Unexpected runtime file {name}")
         files[name] = member
-    if not {loader, "usr/bin/node"} <= files.keys():
+    if loader not in files or (external_program and f"usr/bin/{external_program}" not in files):
         raise ValueError("Incomplete guest runtime")
     ino = 0
 
@@ -45,8 +45,9 @@ def build(arch, source, init, bash, output, *, external_node=False):
         output.write(body)
         output.write(b"\0" * (-output.tell() % 4))
 
+    # None selects the complete archive. An empty string splits only the tools.
     dirs = {"dev", "proc", "sys", "etc", "tmp"}
-    if external_node:
+    if external_program is not None:
         dirs.add("runtime")
     for name in files:
         dirs.update(str(p) for p in PurePosixPath(name).parents if str(p) != ".")
@@ -64,10 +65,10 @@ def build(arch, source, init, bash, output, *, external_node=False):
     put("etc/group", stat.S_IFREG | 0o444, b"root:x:0:\nnogroup:x:65534:\n")
     put("usr/bin/bash", stat.S_IFREG | 0o555, bash)
     for name, member in sorted(files.items()):
-        if external_node and arch == "x86_64" and name not in (loader, "lib/x86_64-linux-gnu/libc.so.6"):
+        if external_program is not None and arch == "x86_64" and name not in (loader, "lib/x86_64-linux-gnu/libc.so.6"):
             # PID 1 overlays /usr/bin and the library directory with the read-only image.
             continue
-        if external_node and name == "usr/bin/node":
+        if external_program and name == f"usr/bin/{external_program}":
             # PID 1 bind-mounts just the read-only executable here.
             put(name, stat.S_IFREG | 0o555)
             continue
@@ -95,9 +96,10 @@ def stage_medium(stage):
     # Container stdout arrives in small fragments. Issue aligned 2 MiB
     # writes so supporting Linux filesystems can cache the image in large
     # folios, matching the executable's extent in the guest filesystem.
-    source = stage / "node.ext4"
-    if source.stat().st_size != 128 * 1024 * 1024:
-        raise ValueError("Invalid Node filesystem size")
+    source = stage / "runtime.ext4"
+    size = source.stat().st_size
+    if not 0 < size <= 2 * 1024**3 or size % (2 * 1024**2):
+        raise ValueError("Expected a 2 MiB aligned runtime image up to 2 GiB")
     medium = stage / "aligned.ext4"
     with medium.open("xb") as output:
         sha = digest(source, output)
@@ -105,16 +107,27 @@ def stage_medium(stage):
     return medium, sha
 
 
-def publish(arch, stage, output):
+def publish(arch, stage, output, program=None, store=None):
     bash = (stage / "bash").read_bytes()
-    for archive, init, external in (("guest.cpio", "init", False), ("boot.cpio", "init-pmem", True)):
+    archives = [("guest.cpio", "init", None)]
+    if store:
+        archives.append(("boot.cpio", "init-pmem", program))
+    for archive, init, external in archives:
         with tarfile.open(stage / "runtime.tar", "r:") as source, (stage / archive).open("xb") as out:
-            build(arch, source, (stage / init).read_bytes(), bash, out, external_node=external)
+            build(arch, source, (stage / init).read_bytes(), bash, out, external_program=external)
+
+    if not store:
+        (stage / "guest.cpio").replace(output / "guest.cpio")
+        # A profile may have used separate media in an earlier build.
+        # Retain the backing file itself for existing checkpoints.
+        for name in ("runtime.sha256", "boot.cpio"):
+            (output / name).unlink(missing_ok=True)
+        return
 
     # A resumed VM can still reference an older filesystem. Never replace
     # a backing inode, even when a second build publishes the same content.
     medium, sha = stage_medium(stage)
-    dest = output / f"node-{sha}.ext4"
+    dest = store / f"runtime-{sha}.ext4"
     try:
         os.link(medium, dest)
     except FileExistsError:
@@ -131,5 +144,9 @@ if __name__ == "__main__":
     parser.add_argument("arch", choices=TARGETS)
     parser.add_argument("stage", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--program")
+    parser.add_argument("--store", type=Path)
     args = parser.parse_args()
-    publish(args.arch, args.stage, args.output)
+    if (args.program is None) != (args.store is None):
+        parser.error("--program and --store must be supplied together")
+    publish(args.arch, args.stage, args.output, args.program, args.store)

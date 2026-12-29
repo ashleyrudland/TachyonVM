@@ -10,7 +10,7 @@ const { Sandbox } = await import(pathToFileURL(join(rootDir, 'sdk/dist/index.js'
 const apiKey = process.env.COMPARISON_KEY;
 delete process.env.COMPARISON_KEY;
 if (!apiKey) throw Error('Run via compare.py');
-const options = { rootDir, vcpus: 1, memoryMiB: 512 };
+const options = { rootDir, image: process.argv[3], vcpus: 1, memoryMiB: 512 };
 const home = await mkdtemp(join(tmpdir(), 'tachyon-compare-'));
 process.env.TACHYONVM_HOME = home;
 let vm;
@@ -63,7 +63,7 @@ async function handle(req, res) {
       await vm.pause();
       return json(info());
     case 'POST ' + path + '/resume':
-      vm = await Sandbox.resume(vm.sandboxId, options);
+      vm = await Sandbox.resume(vm.sandboxId, { rootDir });
       if (vm.bootSource !== 'snapshot') throw Error('Missing durable snapshot');
       return json(info());
     case 'DELETE ' + path:

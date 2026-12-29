@@ -27,13 +27,13 @@ async function trial(): Promise<Sample> {
   }));
   try {
     if (vm.bootSource !== "template") throw new Error("Expected a prepared template");
-    await time("files.write", () => vm.files.write("/tmp/answer.js", "console.log(6 * 7)"));
-    await time("files.copy", () => vm.files.copy("/tmp/answer.js", "/tmp/run.js"));
+    await time("files.write", () => vm.files.write("/tmp/answer.sh", "echo $((6 * 7))\n"));
+    await time("files.copy", () => vm.files.copy("/tmp/answer.sh", "/tmp/run.sh"));
     await time("pause", () => vm.pause());
     const resumed = await time("resume", () => Sandbox.resume(vm.sandboxId));
-    const result = await time("run", () => resumed.run("node /tmp/run.js"));
+    const result = await time("run", () => resumed.run("bash /tmp/run.sh"));
     if (result.exitCode !== 0 || result.timedOut || result.truncated || result.stdout.trim() !== "42") {
-      throw new Error("Restored VM failed the Node.js result check");
+      throw new Error("Restored VM failed the shell result check");
     }
     await time("memoryPause", () => resumed.pause({ mode: "memory" }));
     await time("memoryResume", () => resumed.resume());
@@ -75,8 +75,8 @@ console.log(JSON.stringify({
   unit: "ms",
   methodology: {
     clock: "performance.now() immediately before each SDK call through promise resolution",
-    sequence: "One separately timed preparation. Each trial starts from that template, writes and copies a file, pauses to disk, resumes by ID, checks the Node.js reply, pauses and resumes in memory, then deletes.",
-    configuration: "1 vCPU, 512 MiB RAM, stock SDK guest, 60-second idle timeout, cleanupOnTimeout false",
+    sequence: "One separately timed preparation. Each trial starts from that template, writes and copies a file, pauses to disk, resumes by ID, checks the shell reply, pauses and resumes in memory, then deletes.",
+    configuration: "1 vCPU, 512 MiB RAM, base SDK guest, 60-second idle timeout, cleanupOnTimeout false",
     percentiles: "Nearest rank across all trials, including the first. No warm-ups or discarded samples.",
   },
   summary,

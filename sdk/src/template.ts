@@ -19,7 +19,7 @@ function fingerprint(options: LaunchOptions): string {
   if (options.runtime) inputs.push(options.runtime.path);
   if (process.platform === "darwin") inputs.push(join(dirname(api), "rv-store-api"));
   const hash = createHash("sha256");
-  hash.update(JSON.stringify(["sdk-template-v2", process.platform, process.arch, release(), vcpus, memoryMiB]));
+  hash.update(JSON.stringify(["sdk-template-v3", process.platform, process.arch, release(), vcpus, memoryMiB]));
   for (const path of inputs) {
     const file = statSync(path, { bigint: true });
     if (!file.isFile()) throw new Error("Expected a regular SDK build input");
@@ -34,6 +34,10 @@ export class BootTemplate {
   binary = false;
   readonly #root: string;
   readonly #key: string;
+
+  static storeExists(): boolean {
+    return !!lstatSync(join(storageRoot(), "templates"), { throwIfNoEntry: false });
+  }
 
   constructor(private readonly options: LaunchOptions) {
     this.#root = join(storageRoot(), "templates");
@@ -54,7 +58,7 @@ export class BootTemplate {
     }
     const meta = JSON.parse(readFileSync(join(this.path, "sdk.json"), "utf8"));
     if (meta.template !== this.#key || meta.reseed !== true || meta.version !== 1 ||
-        meta.nodeImage !== this.options.runtime?.digest)
+        meta.runtimeImage !== this.options.runtime?.digest || meta.nodeImage !== undefined)
       throw new Error("Incompatible SDK boot template");
     this.binary = meta.binary === true;
     return true;

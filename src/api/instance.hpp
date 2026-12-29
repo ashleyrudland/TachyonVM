@@ -192,31 +192,38 @@ struct Instance {
         return {};
     }
     void boot_sdk(const J& doc) {
-        // The SDK can submit one private configuration before the HTTP
-        // listener accepts requests. No other devices or metadata are
-        // permitted. Reject unexpected fields before opening any media.
-        doc.fields("machine-config boot-source pmem");
+        // An SDK initramfs may be self-contained or use one read-only
+        // image. Reject other devices and metadata before opening files.
+        doc.fields("machine-config boot-source", "pmem");
         doc.at("machine-config").fields("vcpu_count mem_size_mib");
         doc.at("boot-source").fields("kernel_image_path initrd_path boot_args");
-        const auto& media = doc.at("pmem");
-        check(media.kind == J::Array && media.list.size() == 1, "Expected one SDK runtime");
-        const auto& node = media.list[0];
-        node.fields("id path_on_host read_only root_device");
-        check(node.at("id").str() == "sdknode" && node.at("read_only").flag() &&
-              !node.at("root_device").flag(), "Expected a read-only SDK runtime");
+        const auto media = doc.get("pmem", J::array());
+        check(media.kind == J::Array && media.list.size() <= 1, "Expected at most one SDK image");
+        const J* image = media.list.empty() ? nullptr : &media.list[0];
+        string pmem_id;
+        if (image) {
+            image->fields("id path_on_host read_only root_device");
+            pmem_id = device_id(image->at("id").str());
+            check(image->at("read_only").flag() && !image->at("root_device").flag(),
+                  "Expected a read-only non-root SDK image");
+        }
         check(!doc.at("boot-source").at("initrd_path").absent(), "Missing SDK guest image");
         request("PUT","/machine-config",doc.at("machine-config"));
         request("PUT","/boot-source",doc.at("boot-source"));
-        request("PUT","/pmem/sdknode",node);
+        if (image) request("PUT","/pmem/"+pmem_id,*image);
         const auto& expected = doc.at("machine-config");
         check(machine.at("vcpu_count").num() == expected.at("vcpu_count").num() &&
               machine.at("mem_size_mib").num() == expected.at("mem_size_mib").num() &&
-              devices.count() == 1 && devices.mmds.absent() && devices.pmem.list.size() == 1,
+              devices.count() == media.list.size() && devices.pmem.list.size() == media.list.size() &&
+              devices.mmds.absent() && metadata.absent(),
               "Unexpected SDK machine configuration");
-        const auto& actual = devices.pmem.list[0];
-        check(actual.at("path_on_host").str() == doc.at("pmem").list[0].at("path_on_host").str() &&
-              actual.at("read_only").flag() && !actual.at("root_device").flag(),
-              "Unexpected SDK runtime");
+        if (image) {
+            const auto& actual = devices.pmem.list[0];
+            check(actual.at("id").str() == pmem_id &&
+                  actual.at("path_on_host").str() == image->at("path_on_host").str() &&
+                  actual.at("read_only").flag() && !actual.at("root_device").flag(),
+                  "Unexpected SDK image");
+        }
         start();
     }
     void from_file(const string& file) {

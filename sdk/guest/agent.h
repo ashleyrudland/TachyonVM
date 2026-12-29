@@ -322,10 +322,8 @@ static _Noreturn void serve(void) {
     const char arch[] = "arm64";
 #endif
     signal(SIGPIPE, SIG_IGN);
-#ifdef TACHYON_NODE_PMEM
     // A stock cold boot and a clean template both promise a ready shell.
     first_shell = 1;
-#endif
     prepare_job(0);
     if (first_shell) {
         char ready;

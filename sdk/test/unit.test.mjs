@@ -4,7 +4,8 @@ import { chmod, mkdir, mkdtemp, readdir, rm, symlink, truncate, writeFile } from
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
-import { Sandbox } from "@tachyonvm/sdk";
+import { Sandbox, VirtualMachine } from "@tachyonvm/sdk";
+import { checkpointImage, imageMetadata } from "../dist/images.js";
 import { Files, guestPath } from "../dist/files.js";
 import { tryLock } from "../dist/store.js";
 import { BootTemplate } from "../dist/template.js";
@@ -24,6 +25,16 @@ test("rejects invalid resources before launching anything", async () => {
     await assert.rejects(Sandbox.start({ memoryMiB }), /memoryMiB/);
   }
   assert.throws(() => new Sandbox({ bootTimeoutMs: 0 }), /bootTimeoutMs/);
+});
+
+test("direct Linux boot validates its own files before spawning the monitor", async t => {
+  const dir = await tempDir(t);
+  const kernelPath = join(dir, "kernel");
+  await writeFile(kernelPath, "fake");
+  await assert.rejects(VirtualMachine.start({}), /kernelPath/);
+  await assert.rejects(VirtualMachine.start({ kernelPath, rootfsPath: kernelPath }), /512-byte/);
+  await assert.rejects(VirtualMachine.start({ kernelPath, bootArgs: "bad\0args" }), /bootArgs/);
+  await assert.rejects(VirtualMachine.start({ kernelPath, initrdPath: dir }), /Linux boot file/);
 });
 
 test("new, stopped and failed sandboxes reject invalid operations", async t => {
@@ -53,21 +64,21 @@ test("rejects an oversized initramfs and incompatible snapshot metadata", async 
   await assert.rejects(Sandbox.restore(dir), /Incompatible/);
 });
 
-test("a checkpoint can only select a local read-only Node image by digest", async t => {
+test("a checkpoint can only select a local read-only runtime image by digest", async t => {
   const rootDir = await tempDir(t);
   const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
   const images = join(rootDir, "build/sdk", arch);
   await mkdir(images, { recursive: true });
   const metadata = { version: 1, arch: process.arch, platform: process.platform, memoryMiB: 512, vcpus: 1 };
-  async function reject(nodeImage, message) {
-    await writeFile(join(rootDir, "sdk.json"), JSON.stringify({ ...metadata, nodeImage }));
+  async function reject(runtimeImage, message) {
+    await writeFile(join(rootDir, "sdk.json"), JSON.stringify({ ...metadata, runtimeImage }));
     await assert.rejects(Sandbox.restore(rootDir, { rootDir }), message);
   }
   for (const id of [null, 42, "../node.ext4", "a".repeat(63) + "\n", "g".repeat(64)])
-    await reject(id, /Invalid SDK Node image identifier/);
+    await reject(id, /Invalid SDK runtime image identifier/);
   const digest = "a".repeat(64);
-  const path = join(images, "node-" + digest + ".ext4");
-  const invalid = /Missing or unsafe read-only SDK Node image/;
+  const path = join(images, "runtime-" + digest + ".ext4");
+  const invalid = /Missing or unsafe read-only SDK runtime image/;
   await reject(digest, invalid);
   await writeFile(path, "", { mode: 0o444 });
   await reject(digest, invalid);
@@ -75,8 +86,25 @@ test("a checkpoint can only select a local read-only Node image by digest", asyn
   await truncate(path, 128 * 1024 ** 2);
   await reject(digest, invalid);
   await chmod(path, 0o444);
-  await symlink(path, join(images, "node-" + "b".repeat(64) + ".ext4"));
+  await symlink(path, join(images, "runtime-" + "b".repeat(64) + ".ext4"));
   await reject("b".repeat(64), invalid);
+});
+
+test("older checkpoints keep their original device and metadata across another save", async t => {
+  const root = await tempDir(t);
+  const images = join(root, "build/sdk", process.arch === "arm64" ? "aarch64" : "x86_64");
+  await mkdir(images, { recursive: true });
+  const digest = "b".repeat(64);
+  const path = join(images, "node-" + digest + ".ext4");
+  const meta = { nodeImage: digest };
+  await writeFile(path, "");
+  await truncate(path, 128 * 1024 ** 2);
+  await chmod(path, 0o444);
+  const device = checkpointImage(root, meta);
+  assert.deepEqual(device, { path, digest, id: "sdknode" });
+  assert.deepEqual(imageMetadata(device), meta);
+  assert.throws(() => checkpointImage(root, { ...meta, runtimeImage: digest }), /Conflicting/);
+  assert.throws(() => checkpointImage(root, { nodeImage: "../file" }), /Invalid SDK/);
 });
 
 test("accepts absolute guest paths only and rejects malformed read replies", async () => {
@@ -147,7 +175,7 @@ async function mockTemplateBuild(t, capture) {
   const files = [
     join(rootDir, mac ? "build" : "build/linux", "tachyonvm-api"),
     join(rootDir, mac ? ".assets" : ".assets/linux/" + arch, "Image"),
-    join(rootDir, "build/sdk", arch, "guest.cpio"),
+    join(rootDir, "build/sdk", arch, "images", "base", "guest.cpio"),
     join(rootDir, "build", "rv-store-api"),
   ];
   for (const file of [...files, files[0] + "-worker"]) {
@@ -180,19 +208,51 @@ async function mockTemplateBuild(t, capture) {
   return { options: { rootDir }, config, guests };
 }
 
+test("an installed guest profile selects just its archive and optional read-only media", async t => {
+  const { options, guests, config } = await mockTemplateBuild(t, async () => {});
+  const dir = join(dirname(config.initrd), "../..");
+  const imageDir = join(dir, "images", "custom-linux");
+  const digest = "a".repeat(64);
+  const path = join(dir, "runtime-" + digest + ".ext4");
+  await mkdir(imageDir);
+  await writeFile(join(imageDir, "guest.cpio"), "guest");
+  const boot = async (image) => {
+    const vm = await Sandbox.start({ ...options, image, bootMode: "cold" });
+    await vm.delete();
+    return guests.at(-1).launch;
+  };
+  assert.equal((await boot("custom-linux")).initrd, join(imageDir, "guest.cpio"));
+  await assert.rejects(boot("missing"), /Missing guest image 'missing'/);
+  await writeFile(join(imageDir, "runtime.sha256"), digest + "\n");
+  await writeFile(join(imageDir, "boot.cpio"), "guest");
+  await writeFile(path, "");
+  await truncate(path, 6 * 1024 ** 2);
+  await chmod(path, 0o444);
+  const selected = await boot("custom-linux");
+  assert.equal(selected.initrd, join(imageDir, "boot.cpio"));
+  assert.deepEqual(selected.runtime, { path, digest, id: "runtime" });
+  const base = await boot();
+  assert.equal(base.initrd, config.initrd);
+  assert.equal(base.runtime, undefined);
+  assert.notEqual(new BootTemplate(base).path, new BootTemplate(selected).path);
+  for (const image of ["", ".", "..", "../node", "/tmp/x", "a/b", "a\nb", null, 7])
+    await assert.rejects(boot(image), /image name/);
+  await assert.rejects(Sandbox.start({image:"base", initrdPath:config.initrd}), /either image or initrdPath/);
+});
+
 test("the x86 SDK kernel is paired only with its stock image", {
   skip: process.platform !== "linux" || process.arch !== "x64",
 }, async t => {
   const { options, config, guests } = await mockTemplateBuild(t, async () => {});
-  const dir = dirname(config.initrd);
+  const dir = join(dirname(config.initrd), "../..");
   const kernel = join(dir, "vmlinux");
   const digest = "a".repeat(64);
-  const medium = join(dir, "node-" + digest + ".ext4");
+  const medium = join(dir, "runtime-" + digest + ".ext4");
   await writeFile(medium, "");
   await truncate(medium, 128 * 1024 ** 2);
   await chmod(medium, 0o444);
-  await writeFile(join(dir, "runtime.sha256"), digest + "\n");
-  await writeFile(join(dir, "boot.cpio"), "mock");
+  await writeFile(join(dirname(config.initrd), "runtime.sha256"), digest + "\n");
+  await writeFile(join(dirname(config.initrd), "boot.cpio"), "mock");
   async function boot(overrides = {}) {
     const vm = await Sandbox.start({ ...options, bootMode: "cold", ...overrides });
     await vm.delete();
@@ -203,7 +263,7 @@ test("the x86 SDK kernel is paired only with its stock image", {
   const stock = await boot();
   assert.equal(stock.kernel, kernel);
   assert.equal(stock.sdkKernel, true);
-  assert.equal(stock.initrd, join(dir, "boot.cpio"));
+  assert.equal(stock.initrd, join(dirname(config.initrd), "boot.cpio"));
   assert.equal(stock.runtime.path, medium);
   const single = join(dir, "vmlinux-1");
   await writeFile(single, "one");
@@ -220,6 +280,29 @@ test("the x86 SDK kernel is paired only with its stock image", {
   await assert.rejects(boot(), /Invalid SDK kernel/);
   await truncate(kernel, 0);
   await assert.rejects(boot({ vcpus: 2 }), /Invalid SDK kernel/);
+});
+
+test("a new x86 store still prepares the right template while the first guest boots", {
+  skip: process.platform !== "linux" || process.arch !== "x64",
+}, async t => {
+  const savedHome = process.env.TACHYONVM_HOME;
+  process.env.TACHYONVM_HOME = await tempDir(t);
+  t.after(() => { process.env.TACHYONVM_HOME = savedHome; });
+  const { options, config, guests } = await mockTemplateBuild(t, async () => {});
+  await writeFile(join(dirname(config.initrd), "../../vmlinux-1"), "kernel");
+  assert.equal(BootTemplate.storeExists(), false);
+  await assert.rejects(Sandbox.start({ ...options, bootMode: "template" }), /prepare/);
+  assert.equal(guests.length, 0);
+  const first = await Sandbox.start(options);
+  assert.equal(first.bootSource, "cold");
+  assert.equal(guests[0].launch.sdkKernel, true);
+  await first.delete();
+  await Sandbox.prepare(options);
+  assert.equal(guests.length, 2);
+  assert.equal(BootTemplate.storeExists(), true);
+  const next = await Sandbox.start(options);
+  assert.equal(next.bootSource, "template");
+  await next.delete();
 });
 
 test("automatic starts share a separate builder without waiting for its save", { timeout: 5000 }, async t => {

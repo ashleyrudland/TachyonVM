@@ -1,35 +1,73 @@
 # TachyonVM TypeScript SDK
 
-Boot a Linux VM on your machine, run Bash and Node.js, move files and save a running session. Each running sandbox owns a TachyonVM process and has a persistent ID. The SDK uses a private Unix socket for VM control and the guest console for commands and file transfers. It needs no API key, SSH server or cloud service.
+Use `VirtualMachine` to boot your own Linux kernel and guest filesystem with a raw serial console. Use `Sandbox` for shell commands, file transfers, templates and persistent IDs. Both run locally through the C++ monitor. Node.js runs the TypeScript controller on the host. The guest can run independently of any JavaScript runtime.
+
+## Choose a guest image
+
+| What you want to run | How to start it | Guest requirements |
+| --- | --- | --- |
+| Your own Linux system | `VirtualMachine.start({ kernelPath, rootfsPath })` | Linux with a bootable root filesystem. An initramfs can replace or accompany the disk. |
+| Shell commands and file operations | `Sandbox.start()` | The base image built by `make sdk` contains Bash, Linux tools and the guest agent. |
+| Your own managed sandbox | `Sandbox.start({ initrdPath, kernelPath })` | A self-contained initramfs implementing the [agent protocol](guest/agent.h). |
+| JavaScript as an example workload | `Sandbox.start({ image: "node" })` | Build the [optional Node.js image](guest/examples/node) with `make sdk-node-image`. |
+
+For direct boot, use an uncompressed x86-64 Linux ELF kernel (`vmlinux`) or an ARM64 Linux `Image` matching the host architecture. Supply a Linux initramfs (`initrdPath`), a raw, unpartitioned filesystem such as ext4 (`rootfsPath`), or use a kernel with a built-in initramfs. Convert or extract other formats first. The monitor cannot boot a container reference, installer ISO or qcow2 file directly.
+
+```ts
+import { VirtualMachine } from "@tachyonvm/sdk";
+
+const vm = await VirtualMachine.start({
+  kernelPath: "./vmlinux", // Use "./Image" on ARM64
+  rootfsPath: "./rootfs.ext4",
+  bootArgs: "console=ttyS0 reboot=k panic=1",
+});
+try {
+  vm.stdout.pipe(process.stdout);
+  // Send serial input with vm.stdin.write(...). The guest owns the protocol.
+  await vm.closed;
+} finally {
+  await vm.stop();
+}
+```
+
+`VirtualMachine.start()` resolves when the monitor starts execution. Readiness depends on your guest. Its serial port is available through `stdin` and `stdout`. Use `pause()` and `resume()` to suspend it in memory, and `stop()` to terminate the VM. Direct boot has no agent handshake, automatic template, file service or `run()` method. See the [serial ping example](examples/linux.ts) for a complete round trip.
+
+The disk must be a regular file in 512-byte sectors. The monitor supplies `root=/dev/vda ro`. Provide a guest that can run with a read-only root and mounts temporary storage where needed. For disk boot without an initramfs, build virtio-mmio, virtio-blk and the filesystem driver into the kernel. Use a disk-capable kernel instead of the optimized x86 SDK kernels. On x86 without ACPI, include `acpi=off` in `bootArgs` so the monitor advertises the virtio devices on the command line. The [native API](../scripts/firecracker.md) supports more device configurations and runs without Node.js on the host.
 
 ## Run the examples
 
-Use Apple silicon with [Hypervisor.framework](../README.md#run-on-apple-silicon) or a [Linux KVM host](../linux/README.md) on x86-64 or ARM64. On Linux, run `make kvm-check` to verify access to `/dev/kvm`. Install the host build tools, Python 3, Node.js 22+, npm, curl and Docker. Start Docker before the first build.
+Use Apple silicon with [Hypervisor.framework](../README.md#apple-silicon-and-hypervisorframework) or a [Linux KVM host](../linux/README.md) on x86-64 or ARM64. On Linux, run `make kvm-check` to verify access to `/dev/kvm`. Install the host build tools, Python 3, Node.js 22+, npm, curl and Docker. Start Docker before the first build.
 
 On x86-64 Linux, install the kernel build dependencies too. On Debian or Ubuntu use `apt install build-essential bc bison flex libelf-dev libssl-dev xz-utils`. The first build compiles [two SDK kernels](guest/kernel.sh) from one checksum-pinned Linux source archive. Allow several minutes and several GiB of temporary build space. Set `KERNEL_JOBS` to limit build parallelism.
 
 From the TachyonVM checkout, run any of these commands.
 
 ```sh
+make sdk                                 # Build the controller, monitor and base Linux guest
+npm --prefix sdk run example:linux       # Boot a tiny agentless guest and ping its serial console
 make sdk-prepare                         # Build the SDK and prepare a clean VM on this host
 make sdk-demo                            # Start, copy, pause, resume and print 42
 npm --prefix sdk run example:files       # Sort a host file in Linux and download the result
 npm --prefix sdk run example:snapshot    # Restore a file's earlier contents in a fresh process
-make sdk-test                            # Run unit tests and real VM tests
+make sdk-node-image                      # Optionally build the JavaScript guest
+npm --prefix sdk run example:node        # Run JavaScript in that guest
+make sdk-test                            # Build both images and run unit and real VM tests
 ```
 
-Run `make sdk` first if you skip the demo. The build downloads pinned tools, a Linux kernel, development dependencies, a Debian-based Node.js 22 image and Debian's static Bash package. Once built, the SDK runs offline without Docker or any npm runtime dependencies.
+The base guest uses a pinned Debian image and a static Bash package. Docker is only used during the image build. Once built, the SDK runs offline without Docker or any npm runtime dependencies. To use your own Linux system exclusively, run `make api` and `npm --prefix sdk ci` and supply your own boot files to `VirtualMachine.start()`. This skips building the managed guest images.
 
-The SDK build writes the following files to `build/sdk/<arch>/`, where `<arch>` is `x86_64` or `aarch64`.
+Managed images live under `build/sdk/<arch>/`, where `<arch>` is `x86_64` or `aarch64`.
 
 | File | Purpose |
 | --- | --- |
-| `vmlinux-1` | One-vCPU x86-64 guests skip multiprocessor setup with a single-CPU build of the same Linux source. |
-| `vmlinux` | The [multiprocessor kernel](guest/kernel.config) supports 2–8 vCPUs and serves as the fallback for older x86-64 builds. ARM64 and custom launches keep the general-purpose kernel unless you supply your own. |
-| `boot.cpio` | On x86-64 the 4.3 MiB initramfs contains the native agent, Bash, the dynamic loader and libc. On ARM64 the 13 MiB initramfs also holds the utilities and other libraries. |
-| `node-<sha256>.ext4` | The [image builder](guest/build.sh) places Node.js in one contiguous, 2 MiB-aligned extent. Linux can map the executable on demand from the read-only 128 MiB image. On x86-64 it also supplies the command-line tools and secondary libraries. |
-| `runtime.sha256` | Identifies the Node image for new stock guests. |
-| `guest.cpio` | A self-contained initramfs for custom launches and compatibility with older builds. It includes Node.js. |
+| `vmlinux-1`, `vmlinux` | Optimized x86-64 SDK kernels for single- and multi-vCPU guests. ARM64 uses the general-purpose kernel. |
+| `images/base/guest.cpio` | Self-contained base guest. ARM64 boots this directly. Use `initrdPath` to choose this file explicitly on x86-64. |
+| `images/<name>/guest.cpio` | Install a trusted, agent-compatible initramfs here and select it with `Sandbox.start({ image: "<name>" })`. |
+| `images/<name>/boot.cpio` and `runtime.sha256` | Optional split image. The manifest selects the read-only `runtime-<sha256>.ext4` under the architecture directory. The x86-64 base guest and the optional Node example use this layout. |
+
+On x86-64 the default guest starts Bash from a 4.3 MiB initramfs and reads utilities and extra libraries on demand from a 16 MiB read-only filesystem. It contains no Node.js. The optional JavaScript example uses its own 128 MiB filesystem. Each image also includes a standalone `guest.cpio` for use without a separate filesystem.
+
+The SDK keeps templates separate by image and configuration. Rebuild with `make sdk` when migrating from the old single-image layout. Existing scripts that run JavaScript in the guest should select `image: "node"` explicitly.
 
 ## Prepare a Linux worker
 
@@ -90,7 +128,6 @@ try {
   const result = await vm.commands.run("tr a-z A-Z < copy.txt", { cwd: "/tmp" });
   if (result.exitCode !== 0) throw new Error(result.stderr);
   console.log(result.stdout); // HELLO FROM LINUX
-  console.log((await vm.run("node -p '6 * 7'")).stdout); // 42
 } finally {
   await vm.delete();
 }
@@ -149,11 +186,11 @@ try {
 
 The default is 1 vCPU, 512 MiB of RAM and a 30-second startup deadline. Set `vcpus` (1–8), `memoryMiB` (64–512) and `bootTimeoutMs` (1–300000). Keep 512 MiB for the supplied image. The initramfs must fit into half of RAM and Linux still needs space to unpack and run it. Smaller configurations may need a smaller guest.
 
-`memoryMiB` limits guest RAM. When sizing the host, also allow for the monitor, the separate read-only Node mapping and any temporary template builder. On x86-64 KVM, a restore with read-only persistent memory can back up to eight partly used regions with transparent huge pages. This can make up to 16 MiB more of the configured guest RAM resident. It never increases the guest RAM limit.
+`memoryMiB` limits guest RAM. When sizing the host, also allow for the monitor, any optional read-only runtime mapping and any temporary template builder. On x86-64 KVM, a restore with read-only persistent memory can back up to eight partly used regions with transparent huge pages. This can make up to 16 MiB more of the configured guest RAM resident. It never increases the guest RAM limit.
 
-For a stock x86-64 cold boot the SDK passes the complete configuration to the bundled monitor at launch. The monitor validates the requested CPU and RAM limits and the one read-only runtime before starting the guest. The SDK waits for the guest agent to identify its architecture and unprivileged user. Custom boots and snapshot restores use the local HTTP API for setup. Rebuild the monitor and SDK together with `make sdk`.
+For a stock x86-64 cold boot the SDK passes the complete configuration to the bundled monitor at launch. The monitor validates the requested CPU and RAM limits and any requested read-only runtime before starting the guest. The SDK waits for the guest agent to identify its architecture and unprivileged user. Custom boots and snapshot restores use the local HTTP API for setup. Rebuild the monitor and SDK together with `make sdk`.
 
-Override `apiPath`, `kernelPath` or `initrdPath` only with trusted files that implement the same protocol. Any of these overrides disables automatic template use and the separate Node image. Use a self-contained initramfs for custom boots. The SDK defaults to `guest.cpio` for these launches and for older builds without `runtime.sha256`. Setting only `rootDir` still selects that checkout's stock images.
+For `Sandbox`, overriding `apiPath`, `kernelPath` or `initrdPath` disables automatic templates and separate runtime media. Supply trusted files compatible with the SDK protocol. When you override only the monitor or kernel, the SDK selects the named image's self-contained `guest.cpio`. Use either `image` or `initrdPath` for the guest. Setting only `rootDir` still selects that checkout's stock images.
 
 ```ts
 const result = await vm.run('printf "%s" "$MESSAGE"', {
@@ -166,7 +203,7 @@ console.log(result.stdout, result.stderr, result.exitCode, result.signal);
 
 Each command starts in `/tmp` by default. Guest files persist across commands. Shell variables and changes of working directory end with that shell. Pass values through `env` and quote their expansions in Bash. The agent does not inherit the host environment.
 
-The native guest agent prepares a fresh, single-use Bash process for the next command. On x86 KVM it can start this shell while a long command runs. It sends the script through a pipe or a local socket pair. Bash closes the script descriptor before evaluating the command. Commands with custom environment variables or a different working directory launch a new shell with those settings. Node starts only when a command runs it.
+The native guest agent prepares a fresh, single-use Bash process for the next command. On x86 KVM it can start this shell while a long command runs. It sends the script through a pipe or a local socket pair. Bash closes the script descriptor before evaluating the command. Commands with custom environment variables or a different working directory launch a new shell with those settings.
 
 - A nonzero exit is a result. A timeout sets `timedOut` and exit code 124. The default is 30 seconds and the maximum is 5 minutes. The agent terminates the shell process group at timeout or shell exit. Use foreground jobs.
 - The combined stdout and stderr capture limit is 64 KiB. Check `truncated`. A request including the command, environment, working directory and framing must fit in 4096 bytes. For longer scripts use `files.write()` followed by `bash /tmp/script.sh`.
@@ -195,9 +232,11 @@ Downloads create a new private host file and fail if it exists. Uploads read a r
 
 See the [snapshot example](examples/snapshot.ts) for automatic cleanup. Use a new directory below an existing host directory. A snapshot includes RAM, guest files, process state and SDK metadata. Treat it as sensitive, keep it outside source control and restore only trusted checkpoints on the same platform, architecture and TachyonVM build. Keep the checkpoint available while using the restored VM. Deleting a sandbox leaves separately exported checkpoints on disk. Remove those exports yourself when finished.
 
-**Keep the original Node image with your build.** Stock templates, durable pauses and exported snapshots record the image digest in `sdk.json` as `nodeImage`. The checkpoint does not copy the image. Resume and restore need the matching read-only `build/sdk/<arch>/node-<sha256>.ext4` under the selected `rootDir`. Keep older images as long as any saved VM uses them, even if a rebuild changes `runtime.sha256`. Back them up before cleaning the build directory.
+**Keep any external runtime used by a checkpoint.** For the x86-64 base guest and other split images, `sdk.json` records a `runtimeImage` digest. Keep the matching read-only `build/sdk/<arch>/runtime-<sha256>.ext4` under the selected `rootDir`. Older checkpoints with `nodeImage` still require their original `node-<sha256>.ext4`. The snapshot does not copy these files. Back them up before cleaning the build directory.
 
-The stock guest agent and commands run as UID/GID 65534 with no new privileges, a syscall filter, read-only procfs and a 32 MiB temporary filesystem at `/tmp`. The guest has no virtual NIC, vsock, mounted host folder, writable disk or metadata service. Guest init mounts the read-only runtime through virtio-pmem, then hides the staging directory and block device. Commands see `/usr/bin/node` on both architectures. The x86-64 guest also mounts the tools and libraries read-only under `/usr/bin` and `/lib/x86_64-linux-gnu`. A separate, syscall-restricted helper inside the VM reseeds the Linux kernel on restore. It adds no host privileges. A restored program may still retain its own userspace random state. The guest agent and shell share one trust boundary. This is a development tool for trusted workloads. It has no production jailer or independent isolation audit. See the [VM trust model](../scripts/firecracker.md#isolation-and-trust).
+In the supplied sandbox images, the guest agent and commands run as UID/GID 65534 with no new privileges, a syscall filter, read-only procfs and a 32 MiB temporary filesystem at `/tmp`. The guest has no virtual NIC, vsock, mounted host folder, writable disk or metadata service. When an image uses a separate runtime, guest init mounts it read-only through virtio-pmem and hides the staging directory and block device. Custom Linux guests control their own users, mounts and process restrictions.
+
+A separate, syscall-restricted helper inside the VM reseeds the Linux kernel on restore. It adds no host privileges. A restored program may still retain its own userspace random state. The guest agent and shell share one trust boundary. This is a development tool for trusted workloads. It has no production jailer or independent isolation audit. See the [VM trust model](../scripts/firecracker.md#isolation-and-trust).
 
 The [guest agent](guest/agent.h) and [SDK](src/protocol.ts) exchange bounded binary messages. The SDK also accepts the original JSON protocol for older guest images. On x86 KVM the agent can transfer batches through an emulated console port. It checks for queued input before sleeping on the serial port. When a shell is already available, the single-vCPU monitor can wait up to 250 µs for another request. This wait blocks on the control pipe and a pause can interrupt it. Other guest work can be delayed during the wait. Use the updated monitor for checkpoints saved in direct mode. Guest init grants access inside the VM and the agent revokes it in each child before executing Bash. This requires no host I/O privileges. Other guests use the serial port.
 

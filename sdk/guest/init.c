@@ -88,7 +88,7 @@ static _Noreturn void seed_helper(int channel) {
 
 static void confine(void) {
     // No NIC, vsock, writable disk or shared directories. Local socket pairs are
-    // needed by libuv to pipe stdout/stderr, but cannot initiate connections.
+    // available for local IPC, but cannot initiate connections.
     struct sock_filter filter[] = {
         BPF_STMT(BPF_LD|BPF_W|BPF_ABS, offsetof(struct seccomp_data, arch)),
         BPF_JUMP(BPF_JMP|BPF_JEQ|BPF_K, GUEST_ARCH, 1, 0),
@@ -115,56 +115,8 @@ static void confine(void) {
 
 #include "agent.h"
 
-#ifdef TACHYON_NODE_PMEM
-#if defined(__x86_64__)
-static void bind_runtime(const char *source, const char *target, int directory) {
-    struct stat src, dst;
-    if (lstat(source, &src) || lstat(target, &dst) || src.st_uid || src.st_gid ||
-        dst.st_uid || dst.st_gid || (directory ? !S_ISDIR(src.st_mode) || !S_ISDIR(dst.st_mode)
-            : !S_ISREG(src.st_mode) || !S_ISREG(dst.st_mode) || !src.st_size || dst.st_size))
-        die("runtime path");
-    if (mount(source, target, NULL, MS_BIND | (directory ? MS_REC : 0), NULL) ||
-        mount(NULL, target, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL))
-        die("runtime tree");
-}
-#endif
-
-// Give jobs the same regular /usr/bin/node as the full initramfs. Only PID 1
-// ever sees the block device. The mounted file remains executable but cannot
-// be written, used as a device or used to gain privileges.
-static void mount_node(void) {
-    const char *device = "/dev/pmem0", *source = "/runtime/node", *target = "/usr/bin/node";
-    if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC, "mode=0700"))
-        die("runtime devtmpfs");
-    struct stat media, node, bound;
-    for (int attempt = 0; stat(device, &media); ++attempt) {
-        if (errno != ENOENT || attempt >= 3000) die("runtime pmem");
-        usleep(1000);
-    }
-    if (!S_ISBLK(media.st_mode)) die("runtime device type");
-    const unsigned long flags = MS_RDONLY | MS_NOSUID | MS_NODEV;
-    // Some kernels support virtio-pmem without filesystem DAX.
-    if (mount(device, "/runtime", "ext4", flags, "noload,dax=always") &&
-        mount(device, "/runtime", "ext4", flags, "noload")) die("runtime mount");
-    if (lstat(source, &node) || !S_ISREG(node.st_mode) || node.st_uid || node.st_gid ||
-        (node.st_mode & 07777) != 0555 || node.st_size <= 0) die("runtime node");
-#if defined(__x86_64__)
-    // Keep Bash and libc RAM-backed. Recursive binds carry those two
-    // submounts to the final directories before detaching the staging tree.
-    bind_runtime("/usr/bin/bash", "/runtime/bin/bash", 0);
-    bind_runtime("/lib/x86_64-linux-gnu/libc.so.6", "/runtime/lib/libc.so.6", 0);
-    bind_runtime(source, "/runtime/bin/node", 0);
-    bind_runtime("/runtime/bin", "/usr/bin", 1);
-    bind_runtime("/runtime/lib", "/lib/x86_64-linux-gnu", 1);
-#else
-    if (mount(source, target, NULL, MS_BIND, NULL) ||
-        mount(NULL, target, NULL, MS_BIND | MS_REMOUNT | flags, NULL)) die("runtime bind");
-#endif
-    if (umount2("/runtime", MNT_DETACH) || umount2("/dev", MNT_DETACH) ||
-        rmdir("/runtime")) die("runtime detach");
-    if (lstat(device, &media) == 0 || errno != ENOENT || lstat(target, &bound) ||
-        bound.st_dev != node.st_dev || bound.st_ino != node.st_ino) die("runtime isolation");
-}
+#ifdef TACHYON_PROGRAM
+#include "runtime.h"
 #endif
 
 int main(void) {
@@ -177,8 +129,8 @@ int main(void) {
     for (int i = 0; i < 3; ++i) if (dup2(fd, i) != i) die("stdio");
     if (fd > 2) close(fd);
     if (write(1, "\n!linux\n", 8) != 8) die("greeting");
-#ifdef TACHYON_NODE_PMEM
-    mount_node();
+#ifdef TACHYON_PROGRAM
+    mount_runtime();
 #endif
     const unsigned long flags = MS_NOSUID | MS_NODEV | MS_NOEXEC;
     if (mount("proc", "/proc", "proc", flags | MS_RDONLY, NULL)) die("proc");

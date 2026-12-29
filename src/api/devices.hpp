@@ -214,18 +214,25 @@ struct Devices {
             if (!out.empty()) out += '\n';
             out += encode(v);
         };
+        // Kernel options must precede any arguments forwarded to init.
+        auto root_args = [&](string device, bool read_only) {
+            auto end = (" " + args + " ").find(" -- ");
+            string flags = "root=" + device + (read_only ? " ro" : " rw");
+            if (end == string::npos) args += " " + flags;
+            else args.insert(end, flags + " ");
+        };
         for (const auto& d : drives.list) {
             vector<string> row{"disk", d.at("drive_id").str(), absolute(filename(d.at("path_on_host"))),
                                bit(d.at("is_read_only")), d.at("cache_type").str()=="Writeback" ? "1" : "0"};
             limits(row,d,"rate_limiter"); add(row);
             if (d.at("is_root_device").flag()) {
-                args += d.at("partuuid").absent() ? " root=/dev/vda" : " root=PARTUUID=" + d.at("partuuid").str();
-                args += d.at("is_read_only").flag() ? " ro" : " rw";
+                root_args(d.at("partuuid").absent() ? "/dev/vda" : "PARTUUID=" + d.at("partuuid").str(),
+                          d.at("is_read_only").flag());
             }
         }
         for (const auto& d : pmem.list) {
             add({"pmem",d.at("id").str(),absolute(filename(d.at("path_on_host"))),bit(d.at("read_only"))});
-            if (d.at("root_device").flag()) args += d.at("read_only").flag() ? " root=/dev/pmem0 ro" : " root=/dev/pmem0 rw";
+            if (d.at("root_device").flag()) root_args("/dev/pmem0",d.at("read_only").flag());
         }
         if (!entropy.absent()) {
             vector<string> row{"rng",""}; limits(row,entropy,"rate_limiter"); add(row);

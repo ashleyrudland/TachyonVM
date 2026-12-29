@@ -2,6 +2,37 @@
 
 The [native C++ HTTP server](../src/api/main.cpp) accepts 36 operations on 25 paths in the [Firecracker v1.19 API](https://github.com/firecracker-microvm/firecracker/blob/v1.19.0/src/firecracker/swagger/firecracker.yaml). Each server manages one local VM. FTLC compiles the HTTP and JSON implementation on both platforms. Python is used by the test harness only. The [native C++ worker](../src/api_devices.cpp) handles guest memory, interrupts and device I/O. Linux builds it with FTLC. The Apple build links the monitor with Hypervisor.framework and uses FTLC for the snapshot store.
 
+## Boot your own Linux image
+
+Run `make api` to build the native monitor. It needs no TypeScript SDK, JavaScript runtime or special guest agent. Save this configuration as `vm.json` and set the paths to your kernel and raw root filesystem.
+
+```json
+{
+  "machine-config": { "vcpu_count": 1, "mem_size_mib": 512 },
+  "boot-source": {
+    "kernel_image_path": "/path/to/vmlinux",
+    "boot_args": "console=ttyS0 reboot=k panic=1"
+  },
+  "drives": [{
+    "drive_id": "root",
+    "path_on_host": "/path/to/rootfs.ext4",
+    "is_root_device": true,
+    "is_read_only": true
+  }]
+}
+```
+
+Use an uncompressed x86-64 Linux ELF kernel or ARM64 Linux `Image` matching the host. The kernel needs virtio-mmio, virtio-blk and filesystem support to boot directly from the read-only disk. The monitor supplies `root=/dev/vda ro`. For an initramfs, add `"initrd_path": "/path/to/guest.cpio"` to `boot-source`. Omit `drives` if the initramfs provides the complete guest.
+
+```sh
+run_dir=$(mktemp -d)
+api=build/tachyonvm-api
+if [ "$(uname -s)" = Linux ]; then api=build/linux/tachyonvm-api; fi
+"$api" --api-sock "$run_dir/vm.sock" --config-file vm.json
+```
+
+The guest's serial console uses standard input and output. Use the Unix socket for VM controls. What runs at startup and how it handles serial input are up to the guest.
+
 ## Run an example
 
 Run these commands from the repository root on Linux with KVM or on an Apple silicon Mac. The example uses the test kernel and initramfs downloaded by `make guest`. The guest accepts one-byte commands on the serial console. It does not provide a shell.

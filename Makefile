@@ -121,13 +121,13 @@ node-bench: api node-image
 
 endif
 
-.PHONY: sdk sdk-image sdk-prepare sdk-demo sdk-test
+.PHONY: sdk sdk-image sdk-node-image sdk-prepare sdk-demo sdk-test
 SDK_ARCH := $(shell uname -m | sed 's/^arm64$$/aarch64/')
 SDK_DIR := build/sdk/$(SDK_ARCH)
 
 # The SDK has its own x86 kernel. Keep the general-purpose KVM guest unchanged.
 ifeq ($(KVM_ARCH),x86_64)
-sdk-image: $(SDK_DIR)/vmlinux $(SDK_DIR)/vmlinux-1
+sdk-image sdk-node-image: $(SDK_DIR)/vmlinux $(SDK_DIR)/vmlinux-1
 $(SDK_DIR)/vmlinux: sdk/guest/kernel.sh sdk/guest/kernel.config
 	sdk/guest/kernel.sh
 # Share one verified archive and keep KERNEL_JOBS as the total build limit.
@@ -135,13 +135,29 @@ $(SDK_DIR)/vmlinux-1: sdk/guest/kernel.sh sdk/guest/kernel.config | $(SDK_DIR)/v
 	sdk/guest/kernel.sh single
 endif
 
-# One multi-output pattern rule also works with the GNU make shipped on macOS.
-build/sdk/%/guest.cpio build/sdk/%/boot.cpio build/sdk/%/runtime.sha256: \
-        sdk/guest/build.sh sdk/guest/init.c sdk/guest/agent.h sdk/guest/files.h sdk/guest/image.py | guest
-	sdk/guest/build.sh $*
+SDK_GUEST_SOURCES := sdk/guest/build.sh sdk/guest/init.c sdk/guest/agent.h sdk/guest/files.h sdk/guest/image.py \
+                     sdk/guest/runtime.h sdk/guest/runtime.sh
+SDK_BASE_FILES := build/sdk/%/images/base/guest.cpio
+ifeq ($(SDK_ARCH),x86_64)
+SDK_BASE_FILES += build/sdk/%/images/base/boot.cpio build/sdk/%/images/base/runtime.sha256
+endif
+$(SDK_BASE_FILES): $(SDK_GUEST_SOURCES) | guest
+	sdk/guest/build.sh $* base
 
-sdk-image: $(SDK_DIR)/guest.cpio $(SDK_DIR)/boot.cpio $(SDK_DIR)/runtime.sha256
-	@test -s "$(SDK_DIR)/node-$$(cat $(SDK_DIR)/runtime.sha256).ext4" || sdk/guest/build.sh $(SDK_ARCH)
+sdk-image: $(subst %,$(SDK_ARCH),$(SDK_BASE_FILES))
+ifeq ($(SDK_ARCH),x86_64)
+	@test -s "$(SDK_DIR)/runtime-$$(cat $(SDK_DIR)/images/base/runtime.sha256).ext4" || sdk/guest/build.sh $(SDK_ARCH) base
+endif
+
+# Keep the JavaScript example opt-in and its outputs separate from the base.
+# A multi-output pattern rule works with the GNU make shipped on macOS.
+build/sdk/%/images/node/guest.cpio build/sdk/%/images/node/boot.cpio build/sdk/%/images/node/runtime.sha256: \
+        $(SDK_GUEST_SOURCES) $(wildcard sdk/guest/examples/node/*) | guest
+	sdk/guest/build.sh $* node
+
+SDK_NODE_DIR := $(SDK_DIR)/images/node
+sdk-node-image: $(SDK_NODE_DIR)/guest.cpio $(SDK_NODE_DIR)/boot.cpio $(SDK_NODE_DIR)/runtime.sha256
+	@test -s "$(SDK_DIR)/runtime-$$(cat $(SDK_NODE_DIR)/runtime.sha256).ext4" || sdk/guest/build.sh $(SDK_ARCH) node
 
 sdk/node_modules/.tachyon-deps: sdk/package.json sdk/package-lock.json
 	npm --prefix sdk ci --ignore-scripts --no-audit --no-fund
@@ -156,7 +172,7 @@ sdk-prepare: sdk
 sdk-demo: sdk-prepare
 	npm --prefix sdk run example
 
-sdk-test: sdk
+sdk-test: sdk sdk-node-image
 	npm --prefix sdk test
 	npm --prefix sdk run test:vm
 
