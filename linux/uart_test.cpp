@@ -78,6 +78,19 @@ int main() try {
     vm.input_.receive(received_bytes, 13);
     for (unsigned i = 0; i < 12; ++i) check(received_bytes[i] == data[i+4096], "bulk wrap");
     check(!received_bytes[12] && !vm.input_.count, "bulk overread");
+    check(vm.queue_serial(data, 17) == 17 && vm.read_uart(0) == 1, "direct handshake wake");
+    check(vm.input_.next(vm.uart_) == 17, "direct handshake size");
+    const auto pulses = vm.pulses;
+    vm.input_.receive(received_bytes, 17);
+    check(vm.queue_serial(data, 4096) == 4096 && vm.input_.next(vm.uart_) == 4096,
+          "direct back-to-back window");
+    check(!vm.uart_.count && vm.pulses == pulses, "direct notification duplicated");
+    vm.input_.receive(received_bytes, 4096);
+    for (unsigned i = 0; i < 4096; ++i) check(received_bytes[i] == data[i], "direct payload");
+    check(!vm.input_.next(vm.uart_), "expected empty direct window");
+    check(vm.queue_serial(data, 1) == 1 && vm.pulses == pulses + 1 && vm.read_uart(0) == 1,
+          "idle direct reader lost its wake");
+    check(vm.input_.next(vm.uart_) == 1, "idle direct reader lost its data");
 #endif
     std::puts("KVM UART backpressure, wraparound, FIFO reset and IRQ checks passed");
 } catch (const std::exception& e) {

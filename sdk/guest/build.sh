@@ -74,9 +74,9 @@ libraries=$(ldd "$@" | awk '$2 == "=>" && index($3, "/") == 1 {print substr($3, 
 tar --dereference --hard-dereference -cf - "$@" $libraries
 SCRIPT
 
-# Put just Node in a fixed-size, journal-free filesystem without mounting
+# Put the runtime in a fixed-size, journal-free filesystem without mounting
 # it. Pin all filesystem metadata so repeating a build reuses the same file.
-extract_runtime -s > "$tmp/node.ext4" <<'SCRIPT'
+cat > "$tmp/node.sh" <<'SCRIPT'
 cd /tmp
 export E2FSPROGS_FAKE_TIME=1700000000
 uuid=47978327-1509-42c3-8950-692827fbba6d
@@ -102,12 +102,40 @@ COMMANDS
 layout=$(debugfs -R 'stat /node' runtime | tail -1)
 test "$layout" = "(0-$((count - 1))):512-$((511 + count))"
 dd if=/usr/local/bin/node of=runtime bs=2M seek=1 conv=notrunc status=none
+# On x86, read the utilities and secondary shared libraries on demand.
+# Keep the shell, dynamic loader and libc in the initramfs.
+if [ "$1" = x86_64 ]; then
+    tar -tf - >paths
+    cat >commands <<'COMMANDS'
+mkdir /bin
+mkdir /lib
+write padding /bin/bash
+write padding /bin/node
+write padding /lib/libc.so.6
+symlink /bin/sh bash
+COMMANDS
+    while read -r path; do
+        case "$path" in
+            usr/bin/*) dest="/bin/${path##*/}"; mode=0100555 ;;
+            lib/x86_64-linux-gnu/libc.so.6) continue ;;
+            lib/x86_64-linux-gnu/*) dest="/lib/${path##*/}"; mode=0100444 ;;
+            *) continue ;;
+        esac
+        printf 'write /%s %s\nset_inode_field %s mode %s\n' "$path" "$dest" "$dest" "$mode" >>commands
+        printf '/%s %s\n' "$path" "$dest" >>targets
+    done <paths
+    debugfs -w -f commands runtime >&2
+    while read -r path dest; do
+        test "$(sha256sum <"$path")" = "$(debugfs -R "cat $dest" runtime 2>/dev/null | sha256sum)"
+    done <targets
+fi
 e2fsck -f -n runtime >&2
 expected=$(sha256sum < /usr/local/bin/node)
 actual=$(debugfs -R 'cat /node' runtime | sha256sum)
 test "$actual" = "$expected"
 cat runtime
 SCRIPT
+extract_runtime -c "$(cat "$tmp/node.sh")" node-image "$arch" < "$tmp/runtime.tar" > "$tmp/node.ext4"
 
 python3 -I sdk/guest/image.py "$arch" "$tmp" "$out"
 echo "Built $out/guest.cpio, $out/boot.cpio and $out/runtime.sha256"

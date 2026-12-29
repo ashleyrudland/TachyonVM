@@ -205,6 +205,10 @@ test("the x86 SDK kernel is paired only with its stock image", {
   assert.equal(stock.sdkKernel, true);
   assert.equal(stock.initrd, join(dir, "boot.cpio"));
   assert.equal(stock.runtime.path, medium);
+  const single = join(dir, "vmlinux-1");
+  await writeFile(single, "one");
+  assert.equal((await boot()).kernel, single);
+  for (const vcpus of [2, 8]) assert.equal((await boot({ vcpus })).kernel, kernel);
   for (const overrides of [{ initrdPath: config.initrd }, { kernelPath: config.kernel }, { apiPath: config.api }]) {
     const custom = await boot(overrides);
     assert.equal(custom.kernel, config.kernel);
@@ -212,8 +216,10 @@ test("the x86 SDK kernel is paired only with its stock image", {
     assert.equal(custom.runtime, undefined);
     assert.equal(custom.sdkKernel, undefined);
   }
-  await truncate(kernel, 0);
+  await truncate(single, 0);
   await assert.rejects(boot(), /Invalid SDK kernel/);
+  await truncate(kernel, 0);
+  await assert.rejects(boot({ vcpus: 2 }), /Invalid SDK kernel/);
 });
 
 test("automatic starts share a separate builder without waiting for its save", { timeout: 5000 }, async t => {

@@ -9,7 +9,8 @@ struct SerialState {
     // Use the old trailing padding byte. Only an explicit x86 handshake
     // switches the standard COM1 data path to notification mode.
     uint8_t bulk;
-    static constexpr uint8_t Bulk = 0xb2;
+    static constexpr uint8_t Bulk = 0xb2, Direct = 0xb3;
+    bool is_bulk() const { return bulk == Bulk || bulk == Direct; }
 };
 
 static_assert(sizeof(SerialState) == 26);
@@ -28,6 +29,13 @@ struct SerialInput {
         notified = false;
         return count;
     }
+    // In Direct mode the agent checks this queue before blocking, so
+    // arrivals need no synthetic wake byte. Preserve that decision across
+    // snapshots in the existing bulk mode byte.
+    unsigned next(SerialState& u) {
+        u.bulk = count ? SerialState::Direct : SerialState::Bulk;
+        return available();
+    }
     void receive(uint8_t* dest, unsigned n) {
         for (unsigned i = 0; i < n; ++i) {
             if (!count) { dest[i] = 0; continue; }
@@ -38,6 +46,7 @@ struct SerialInput {
     }
     void refill(SerialState& u) {
 #ifdef __x86_64__
+        if (u.bulk == SerialState::Direct) return;
         if (u.bulk == SerialState::Bulk) {
             if (count && !notified && !u.count) {
                 u.fifo[u.head] = 1;

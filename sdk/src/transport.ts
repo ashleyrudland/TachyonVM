@@ -67,6 +67,30 @@ function parse(data: Uint8Array): Message {
   throw new Error("Invalid TachyonVM JSON response");
 }
 
+function stockBoot(opts: LaunchOptions): boolean {
+  return !!(opts.bundledApi && opts.sdkKernel && opts.runtime && !opts.restore);
+}
+
+function bootConfig(opts: LaunchOptions) {
+  return {
+    "machine-config": { vcpu_count: opts.vcpus, mem_size_mib: opts.memoryMiB },
+    pmem: opts.runtime ? [{
+      id: "sdknode", path_on_host: opts.runtime.path, read_only: true, root_device: false,
+    }] : [],
+    "boot-source": {
+      kernel_image_path: resolve(opts.kernel), initrd_path: resolve(opts.initrd),
+      // PID 1 uses ttyS0 directly. The SDK kernel needs no serial printk
+      // console and discovers CPUs and devices without ACPI.
+      boot_args: (opts.sdkKernel
+        ? "console=null loglevel=0 acpi=off io_delay=none random.trust_cpu=on" +
+          (opts.vcpus === 1 ? " noapic" : "")
+        : "console=ttyS0 quiet") +
+        " reboot=k panic=1 rootfstype=ramfs" +
+        (process.arch === "x64" && !opts.sdkKernel ? " pci=off i8042.noaux i8042.nokbd" : ""),
+    },
+  };
+}
+
 function validate(config: Message, options: LaunchOptions): void {
   const machine = config["machine-config"];
   if (!object(machine) || machine.vcpu_count !== options.vcpus ||
@@ -217,9 +241,17 @@ export class Transport {
     const dir = mkdtempSync("/tmp/tachyon-sdk-");
     let vm: Transport | undefined;
     try {
-      const child = spawn(resolve(opts.api), ["--api-sock", join(dir, "api"), "--log-path", "/dev/null"], {
+      const args = ["--api-sock", join(dir, "api"), "--log-path", "/dev/null"];
+      const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", HOME: dir, TMPDIR: dir };
+      if (stockBoot(opts)) {
+        // The bundled monitor validates the complete board before booting
+        // and removes this variable before spawning the KVM worker.
+        args.push("--sdk-boot");
+        env.TACHYON_SDK_BOOT = JSON.stringify(bootConfig(opts));
+      }
+      const child = spawn(resolve(opts.api), args, {
         cwd: dir, shell: false, detached: true, stdio: "pipe",
-        env: { PATH: "/usr/bin:/bin", HOME: dir, TMPDIR: dir },
+        env,
       });
       if (child.pid === undefined) {
         // Errors such as ENOENT are emitted asynchronously by spawn.
@@ -294,7 +326,7 @@ export class Transport {
   private async boot(opts: LaunchOptions): Promise<void> {
     this.runtimeDigest = opts.runtime?.digest;
     this.bundledApi = opts.bundledApi === true && opts.runtime !== undefined;
-    while (true) {
+    while (!stockBoot(opts)) {
       try {
         await this.http("GET", "/");
         break;
@@ -324,25 +356,14 @@ export class Transport {
         throw new Error("Restored guest failed its readiness handshake");
       return;
     }
-    await this.http("PUT", "/machine-config", { vcpu_count: opts.vcpus, mem_size_mib: opts.memoryMiB });
-    if (opts.runtime) {
-      await this.http("PUT", "/pmem/sdknode", {
-        id: "sdknode", path_on_host: opts.runtime.path, read_only: true, root_device: false,
-      });
+    if (!stockBoot(opts)) {
+      const config = bootConfig(opts);
+      await this.http("PUT", "/machine-config", config["machine-config"]);
+      if (config.pmem.length) await this.http("PUT", "/pmem/sdknode", config.pmem[0]);
+      await this.http("PUT", "/boot-source", config["boot-source"]);
+      validate(await this.http("GET", "/vm/config"), opts);
+      await this.http("PUT", "/actions", { action_type: "InstanceStart" });
     }
-    await this.http("PUT", "/boot-source", {
-      kernel_image_path: resolve(opts.kernel), initrd_path: resolve(opts.initrd),
-      // PID 1 uses ttyS0 directly. The SDK kernel needs no serial printk
-      // console and discovers CPUs and devices without ACPI.
-      boot_args: (opts.sdkKernel
-        ? "console=null loglevel=0 acpi=off io_delay=none random.trust_cpu=on" +
-          (opts.vcpus === 1 ? " noapic" : "")
-        : "console=ttyS0 quiet") +
-        " reboot=k panic=1 rootfstype=ramfs" +
-        (process.arch === "x64" && !opts.sdkKernel ? " pci=off i8042.noaux i8042.nokbd" : ""),
-    });
-    validate(await this.http("GET", "/vm/config"), opts);
-    await this.http("PUT", "/actions", { action_type: "InstanceStart" });
     // Linux may emit diagnostics before PID 1 configures the raw console.
     let bytes = 0;
     for (let i = 0; i < 128; i++) {

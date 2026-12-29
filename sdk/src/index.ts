@@ -1,5 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs";
-import { stat } from "node:fs/promises";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Files, guestPath } from "./files.js";
@@ -85,12 +84,16 @@ function selectStockImage(config: LaunchOptions, options: SandboxOptions): void 
   config.runtime = nodeImage(directory, entry.slice(0, -1));
   config.initrd = join(directory, "boot.cpio");
   if (process.platform === "linux" && process.arch === "x64") {
-    const kernel = join(directory, "vmlinux");
-    const image = lstatSync(kernel, { throwIfNoEntry: false });
-    if (image) {
+    // Older builds provide only the SMP kernel. Never select a uniprocessor
+    // image for a guest that was promised more than one vCPU.
+    for (const name of config.vcpus === 1 ? ["vmlinux-1", "vmlinux"] : ["vmlinux"]) {
+      const kernel = join(directory, name);
+      const image = lstatSync(kernel, { throwIfNoEntry: false });
+      if (!image) continue;
       if (!image.isFile() || !image.size) throw new Error("Invalid SDK kernel");
       config.kernel = kernel;
       config.sdkKernel = true;
+      break;
     }
   }
 }
@@ -305,7 +308,7 @@ export class Sandbox {
       let prepare: BootTemplate | undefined;
       if (!resume && !this.#options.restore) {
         selectStockImage(this.#options, overrides);
-        const archive = await stat(this.#options.initrd);
+        const archive = statSync(this.#options.initrd);
         if (archive.size > this.#options.memoryMiB * 524288)
           throw new RangeError("Guest image exceeds half of memoryMiB. Increase guest RAM or use a smaller image.");
         this.#bootSource = "cold";

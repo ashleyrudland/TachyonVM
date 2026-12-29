@@ -20,33 +20,50 @@ else:
 require = report.require
 
 
-def check_sdk_start(doc):
+def check_sdk_start(doc, *, javascript=False):
     require(doc["unit"] == "ms" and doc["warmups"] == 0, "Unexpected SDK units or warmups")
     require(doc["guest"] == dict(vcpus=1, memoryMiB=512, internet=False), "Unexpected SDK guest")
     series = doc["series"]
-    require(set(series) == {"first", "cold", "auto", "template", "node-cold", "node-template"},
-            "Missing SDK series")
+    expected = {"first", "cold", "auto", "template", "node-cold", "node-template"}
+    if javascript:
+        expected.add("node-first")
+        require(doc["baseline"] == "22314b962ff1e48fdeef885dd88cbbcf26e4bc84",
+                "Unexpected JavaScript comparison baseline")
+    require(set(series) == expected, "Missing SDK series")
+    shell = {"start", "first", "startToFirst", "repeat", "shell", "external", "delete"}
+    full = shell | {"node", "write", "read", "copy", "pause", "resume", "afterResume",
+                    "resumeToFirst", "nodeAfterResume", "memoryPause", "memoryResume", "afterMemoryResume"}
     for mode, group in series.items():
         keys = group["metrics"]
         command, total = ("node", "startToNode") if mode.startswith("node-") else ("first", "startToFirst")
-        require(len(keys) == len(set(keys)) and {"start", command, total} <= set(keys),
+        metrics = {"start", command, total, "delete"} if command == "node" else (
+            shell if mode in ("auto", "first") else full)
+        require(len(keys) == len(metrics) and set(keys) == metrics,
                 f"Invalid SDK metrics in {mode}")
-        fresh = mode == "first"
+        fresh = mode in ("first", "node-first")
         labels = {"cold", "auto"} if fresh else {"previous", "current"}
         require(set(group) == labels | {"metrics"}, f"Incomplete SDK comparison in {mode}")
+        rounds = 100 if fresh else (160 if javascript else 60)
         for label in labels:
             rows = group[label]
-            require(len(rows) == (100 if fresh else 60), f"Missing SDK samples in {mode}/{label}")
+            require(len(rows) == rounds, f"Missing SDK samples in {mode}/{label}")
             for row in rows:
-                require(len(row) == len(keys) and all(math.isfinite(v) and v > 0 for v in row),
+                require(len(row) == len(keys) and all(type(v) in (float, int) and math.isfinite(v) and v > 0 for v in row),
                         "Invalid SDK timing")
                 sample = dict(zip(keys, row))
                 require(sample[total] + 0.000002 >= sample["start"] + sample[command],
                         "SDK first reply omits part of startup")
+                if "resumeToFirst" in sample:
+                    require(sample["resumeToFirst"] + 0.000002 >= sample["resume"] + sample["afterResume"],
+                            "SDK first reply after resume omits part of restore")
             if fresh or (label == "current" and not mode.endswith("template")):
                 times = [row[keys.index("start")] for row in rows]
                 p95 = statistics.quantiles(times, n=20, method="exclusive")[18]
                 require(p95 < 100, f"SDK {mode}/{label} start p95 exceeded the target")
+            if javascript and (mode == "node-first" or (mode == "node-cold" and label == "current")):
+                replies = [row[keys.index(total)] for row in rows]
+                p95 = statistics.quantiles(replies, n=20, method="exclusive")[18]
+                require(p95 < 100, f"SDK {mode}/{label} first JavaScript reply exceeded the p95 target")
 
 
 def check_credentials(name, doc, uid):
@@ -82,6 +99,7 @@ def check_probe(doc, env, builds):
 
 def verify(directory):
     check_sdk_start(json.loads((directory / "sdk-start.json").read_text()))
+    check_sdk_start(json.loads((directory / "sdk-javascript.json").read_text()), javascript=True)
 
     def table(name, generated):
         require((directory / (name + ".md")).read_text() == generated, f"{name}.md differs from raw results")

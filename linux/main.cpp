@@ -561,7 +561,8 @@ int main(int argc, char** argv) try {
 #ifdef TACHYON_API
     // Read-only pmem maps its own backing. A queue barrier below prevents
     // its flush requests from racing the single-consumer RAM pager.
-    loader.kvm = vm.smp.count == 1 && (!ApiDevices::count() || ApiDevices::only_readonly_pmem());
+    loader.prefer_large_pages = ApiDevices::only_readonly_pmem();
+    loader.kvm = vm.smp.count == 1 && (!ApiDevices::count() || loader.prefer_large_pages);
     if (loader.kvm) vm.fault = Loader::fault;
 #else
     vm.fault = Loader::fault;
@@ -572,10 +573,15 @@ int main(int argc, char** argv) try {
     prepare_live = false;
     const char* tracking = std::getenv("TACHYON_TRACK_DIRTY");
     const bool log_api = tracking && !std::strcmp(tracking, "1") && !ApiDevices::count();
+    Boot boot_info{};
 #endif
     if (boot) {
         if (prepare_live) cpus.reserve();
 #ifdef TACHYON_API
+        // Boot data depends only on the validated configuration and RAM.
+        // KVM can finish creating the platform while we populate the image.
+        const auto line = ApiDevices::boot_args(argv[5]);
+        boot_info = load_guest(ram.data, argv[3], argv[4], line.c_str());
         platform.finish();
         vm.attach(ram.data, log_api);
 #else
@@ -627,7 +633,9 @@ int main(int argc, char** argv) try {
     }
 #endif
     if (boot) {
-#ifdef TACHYON_API
+#if defined(TACHYON_API) && defined(__x86_64__)
+        const auto& info = boot_info;
+#elif defined(TACHYON_API)
         const auto line = ApiDevices::boot_args(argv[5]);
         auto info = load_guest(ram.data, argv[3], argv[4], line.c_str());
 #else

@@ -228,15 +228,17 @@ int run(int argc, char** argv) {
     string suffix = base.rfind(name+"-",0)==0 ? base.substr(name.size()) : "";
     executable = parent(binary) + "/tachyonvm-api-worker" + suffix;
     string sock = "/run/firecracker.socket", config, sandbox, metrics;
+    bool sdk = false;
     J logger = J::object();
     for (int i=1; i<argc; ++i) {
         string key = argv[i];
         if (key == "--version") { std::printf("TachyonVM API %s\n",Version); return 0; }
         if (key == "--help") {
-            std::puts("tachyonvm-api [--api-sock PATH] [--id NAME] [--config-file PATH] [--sandbox-dir PATH] [--log-path PATH] "
+            std::puts("tachyonvm-api [--api-sock PATH] [--id NAME] [--config-file PATH | --sdk-boot] [--sandbox-dir PATH] [--log-path PATH] "
                       "[--level LEVEL] [--show-level] [--show-log-origin] [--metrics-path PATH]");
             return 0;
         }
+        if (key == "--sdk-boot") { sdk = true; continue; }
         if (key == "--show-level") { logger["show_level"] = true; continue; }
         if (key == "--show-log-origin") { logger["show_log_origin"] = true; continue; }
         check(i+1 < argc,"Missing CLI option value");
@@ -258,7 +260,14 @@ int run(int argc, char** argv) {
     if (!logger.members.empty()) vm.configure("/logger",logger);
     Listener listener;
     listener.bind_to(sock);
-    if (!config.empty()) vm.from_file(config);
+    if (sdk) {
+        const auto json = std::getenv("TACHYON_SDK_BOOT");
+        check(config.empty() && json && *json && std::strlen(json) <= MaxBody, "Expected SDK configuration");
+        string payload(json);
+        unsetenv("TACHYON_SDK_BOOT");
+        vm.prepare();
+        vm.boot_sdk(Parser{payload}.object());
+    } else if (!config.empty()) vm.from_file(config);
     else vm.prepare();
     serve(vm,listener);
     return 0;

@@ -17,6 +17,41 @@ ROOT = Path(__file__).resolve().parents[1]
 API = ROOT / ("build/linux" if sys.platform == "linux" else "build") / "tachyonvm-api"
 
 
+class SdkBootTests(unittest.TestCase):
+    def test_rejects_invalid_boards_before_opening_guest_files(self):
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="sdk-boot-") as tmp:
+            sock = Path(tmp) / "api.sock"
+            args = [API, "--api-sock", sock, "--sdk-boot"]
+            # Any attempt to open a boot file first would give a different error.
+            missing = str(Path(tmp) / "absent")
+            node = dict(id="sdknode", path_on_host=missing, read_only=True, root_device=False)
+            boot = dict(kernel_image_path=missing, initrd_path=missing, boot_args="console=null")
+            board = {"machine-config": dict(vcpu_count=1, mem_size_mib=512),
+                     "boot-source": boot, "pmem": [node]}
+            for payload, expected in [
+                (None, "Expected SDK configuration"),
+                (" " * 51201, "Expected SDK configuration"),
+                (json.dumps({**board, "network-interfaces": []}), "Unsupported field"),
+                (json.dumps({**board, "mmds-config": {}}), "Unsupported field"),
+                (json.dumps({**board, "pmem": [node, node]}), "Expected one SDK runtime"),
+                (json.dumps({**board, "pmem": [dict(node, read_only=False)]}), "read-only SDK runtime"),
+                (json.dumps({**board, "pmem": [dict(node, root_device=True)]}), "read-only SDK runtime"),
+                (json.dumps({**board, "boot-source": dict(boot, initrd_path=None)}), "Missing SDK guest image"),
+                (json.dumps(board), "Missing or empty boot file"),
+            ]:
+                with self.subTest(expected=expected):
+                    env = {**os.environ, "TACHYON_NO_STANDBY": "1"}
+                    env.pop("TACHYON_SDK_BOOT", None)
+                    if payload is not None:
+                        env["TACHYON_SDK_BOOT"] = payload
+                    result = subprocess.run(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(expected, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertFalse(os.path.lexists(sock))
+
+
 class ApiTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="api-test-")

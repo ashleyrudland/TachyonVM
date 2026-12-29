@@ -28,6 +28,8 @@ const mode = ${JSON.stringify(mode)};
 const reportedPmem = ${JSON.stringify(reportedPmem)};
 const binary = mode.startsWith("binary");
 const socket = process.argv[3];
+const native = process.argv.includes("--sdk-boot");
+if (native !== (process.env.TACHYON_SDK_BOOT !== undefined)) process.exit(2);
 const config = {
   "machine-config": { vcpu_count: 1, mem_size_mib: 512 },
   drives: [], pmem: [], "device-passthrough": [], "network-interfaces": mode === "nic" ? [{}] : [],
@@ -61,7 +63,7 @@ createServer((req, res) => {
       res.writeHead(400);
       return res.end(Buffer.alloc(1024 * 1024 + 1, 32));
     }
-    if (req.url === "/vm" && mode.startsWith("stock-")) {
+    if (req.url === "/vm" && (mode.startsWith("stock-") || mode === "binary-stock")) {
       const state = JSON.parse(Buffer.concat(chunks)).state;
       if (req.method !== "PATCH" || !["Paused", "Resumed"].includes(state)) return req.socket.destroy();
       if (mode === "stock-extra") return req.socket.end("HTTP/1.1 204 No Content\\r\\n\\r\\nextra");
@@ -77,7 +79,11 @@ createServer((req, res) => {
     res.writeHead(204);
     res.end();
   });
-}).listen(socket);
+}).listen(socket, () => {
+  if (!native) return;
+  writeFileSync(new URL("setup", import.meta.url), process.env.TACHYON_SDK_BOOT);
+  send({ ready: "tachyon-sdk/2", uid: mode === "binary-root" ? 0 : 65534, arch: process.arch, reseed: true });
+});
 if (binary) {
   let input = Buffer.alloc(0);
   process.stdin.on("data", bytes => {
@@ -124,6 +130,39 @@ describe("local VM transport", { skip: process.platform === "win32" }, () => {
   const digest = "a".repeat(64);
   const runtime = { digest, path: "/sdk/node-" + digest + ".ext4" };
   const medium = { id: "sdknode", path_on_host: runtime.path, read_only: true, root_device: false };
+  const stock = { bundledApi: true, sdkKernel: true, runtime };
+
+  test("stock boot submits one native board and waits for an unprivileged agent", async t => {
+    const mock = fixture(t, "binary");
+    const vm = await mock.start({ ...stock, vcpus: 2, memoryMiB: 256 });
+    const board = mock.setup();
+    assert.deepEqual(board["machine-config"], { vcpu_count: 2, mem_size_mib: 256 });
+    assert.deepEqual(board.pmem, [medium]);
+    assert.equal(board["boot-source"].kernel_image_path, "/kernel");
+    assert.equal(board["boot-source"].initrd_path, "/initrd");
+    assert.match(board["boot-source"].boot_args, /console=null/);
+    assert.doesNotMatch(board["boot-source"].boot_args, /noapic/);
+    assert.equal(mock.ran(), false);
+    assert.equal(await vm.rpc({ op: "ping" }, 3000), "pong");
+    await vm.stop();
+    mock.checkCleanup();
+
+    const root = fixture(t, "binary-root");
+    await assert.rejects(root.start(stock), /identity/);
+    root.checkCleanup();
+  });
+
+  test("custom launches and restores retain HTTP configuration", async t => {
+    for (const overrides of [{ bundledApi: false }, { sdkKernel: false }, { runtime: undefined }]) {
+      const mock = fixture(t, "binary");
+      const vm = await mock.start({ ...stock, ...overrides });
+      assert.equal(mock.ran(), true);
+      assert.equal(await vm.rpc({ op: "ping" }, 3000), "pong");
+    }
+    const restore = fixture(t, "binary-stock", [medium]);
+    await restore.start({ ...stock, restore: "/snapshot", binary: true, reseed: true });
+    assert.equal(restore.setup().url, "/snapshot/load");
+  });
 
   test("attaches only the read-only Node image and overrides its path before resuming", async t => {
     const boot = fixture(t, "binary");

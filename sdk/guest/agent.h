@@ -26,7 +26,7 @@ static int transfer(int fd, void *data, size_t size, int sending) {
 #ifdef __x86_64__
 #include <sys/io.h>
 enum { CONSOLE_PORT = 0x4f0, CONSOLE_MAGIC = 0x32435654 };
-static int bulk;
+static int bulk, idle;
 static void probe_console(void) {
     if (ioperm(CONSOLE_PORT, 4, 1)) return;
     if (inl(CONSOLE_PORT) == CONSOLE_MAGIC) {
@@ -43,6 +43,7 @@ static int revoke_console(void) {
     return bulk && ioperm(CONSOLE_PORT, 4, 0);
 }
 #else
+enum { bulk = 0 };
 static void probe_console(void) {}
 static int revoke_console(void) { return 0; }
 #endif
@@ -70,24 +71,43 @@ static int console_io(unsigned char *p, size_t size, int sending) {
             }
             return 0;
         }
-        static unsigned available;
+        // Collect the entire host window in one bounded REP INSB. The
+        // four-byte header and its payload normally share this window.
+        static unsigned char window[MAX_PACKET] __attribute__((aligned(4096)));
+        static unsigned head, available;
         while (size) {
             if (!available) {
-                unsigned char wake;
-                if (transfer(0, &wake, 1, 0)) return -1;
-                available = inw(CONSOLE_PORT);
+                // Start in interrupt mode. An older monitor returns
+                // 0xffff for the optional port, retaining v2 framing.
+                // A control event (0xfffe) asks us to check again.
+                static int direct;
+                if (direct > 0) {
+                    available = inw(CONSOLE_PORT + (idle ? 2 : 1));
+                    if (available == 0xfffe) { available = 0; continue; }
+                }
+                if (!available) {
+                    unsigned char wake;
+                    if (transfer(0, &wake, 1, 0)) return -1;
+                    if (direct >= 0) {
+                        available = inw(CONSOLE_PORT + 1);
+                        direct = available == 0xffff ? -1 : 1;
+                    }
+                    if (direct < 0) available = inw(CONSOLE_PORT);
+                }
                 if (!available || available > MAX_PACKET) return -1;
+                head = 0;
+                // Fault in this single aligned page before consuming bytes.
+                ((volatile unsigned char *)window)[0] = 0;
+                insb(CONSOLE_PORT, window, available);
+                __asm__ volatile ("" ::: "memory");
             }
             unsigned n = size < available ? (unsigned)size : available;
-            // A fault while emulating REP INSB may replay a port read.
-            // Touch both ends before consuming bytes (at most one page).
-            ((volatile unsigned char *)p)[0] = 0;
-            ((volatile unsigned char *)p)[n - 1] = 0;
-            insb(CONSOLE_PORT, p, n);
-            __asm__ volatile ("" ::: "memory");
+            memcpy(p, window + head, n);
+            explicit_bzero(window + head, n);
+            head += n;
             available -= n;
-            p += n;
             size -= n;
+            p += n;
         }
         return 0;
     }
@@ -117,10 +137,16 @@ static struct job next_job;
 static int first_shell;
 static char *const defaults[] = {"PATH=/usr/bin:/bin", "HOME=/tmp", "LANG=C", "TZ=UTC", NULL};
 
-static int launch_job(struct job *job, char *cmd, char *cwd, char *const *env) {
+static int launch_job(struct job *job, char *cmd, char *cwd, char *const *env, int concurrent) {
     int pipes[4][2], total = cmd ? 3 : 4;
     for (int i = 0; i < total; ++i) {
-        if (pipe2(pipes[i], O_CLOEXEC)) {
+        // Waiting Bash must not expose a writable script pipe via procfs
+        // to a concurrent job in this sandbox. Socket endpoints cannot be
+        // reopened via /proc/PID/fd; pidfd_getfd and ptrace are denied.
+        int rc = concurrent && i == 3
+            ? socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pipes[i])
+            : pipe2(pipes[i], O_CLOEXEC);
+        if (rc) {
             int error = errno;
             while (i) close_pair(pipes[--i]);
             return -error;
@@ -160,8 +186,8 @@ static int launch_job(struct job *job, char *cmd, char *cwd, char *const *env) {
     return 0;
 }
 
-static void prepare_job(void) {
-    if (!next_job.pid) launch_job(&next_job, NULL, "/tmp", defaults);
+static void prepare_job(int concurrent) {
+    if (!next_job.pid) launch_job(&next_job, NULL, "/tmp", defaults, concurrent);
 }
 
 // One fresh session and environment per command. Report chdir/exec failures
@@ -191,8 +217,8 @@ static int run_job(unsigned char *data, size_t size, unsigned char *reply) {
     if (!*cwd && cwd + 1 == end && next_job.pid) {
         job = next_job;
         next_job.pid = 0;
-        // One write of at most PIPE_BUF bytes. A dead waiting process
-        // cannot have consumed any of this job on a failed submission.
+        // The terminating NUL is required before Bash evaluates anything.
+        // If the stream fails earlier, it remains safe to launch directly.
         int failed = transfer(job.submit, cmd, strlen(cmd) + 1, 1);
         close(job.submit);
         if (failed) {
@@ -204,7 +230,7 @@ static int run_job(unsigned char *data, size_t size, unsigned char *reply) {
         }
     }
     if (!job.pid) {
-        int rc = launch_job(&job, cmd, *cwd ? cwd : "/tmp", env);
+        int rc = launch_job(&job, cmd, *cwd ? cwd : "/tmp", env, 0);
         if (rc) return rc;
     }
     pid_t pid = job.pid;
@@ -216,11 +242,24 @@ static int run_job(unsigned char *data, size_t size, unsigned char *reply) {
     static unsigned char errbuf[CAPTURE], discard[4096];
     unsigned char *dest[] = {reply + 7, errbuf};
     uint32_t used[2] = {0}, left = CAPTURE;
-    int64_t deadline = monotonic_ms() + timeout;
+    int64_t begin = monotonic_ms(), deadline = begin + timeout;
+    // After a client starts issuing multiple commands, overlap the next
+    // single-use Bash startup with a long job. Keep the first command and
+    // short jobs free of speculative work on a single vCPU.
+    static int ran_job;
+    int64_t prepare_at = begin + 8;
+    int prefetch = bulk && ran_job && !next_job.pid && prepare_at < deadline;
+    ran_job = 1;
     while (!error && (fds[0].fd >= 0 || fds[1].fd >= 0 || fds[2].fd >= 0)) {
-        int64_t remaining = deadline - monotonic_ms();
-        if (remaining <= 0) { flags |= 1; break; }
-        if (poll(fds, 3, (int)remaining) < 0) {
+        int64_t now = monotonic_ms();
+        if (now >= deadline) { flags |= 1; break; }
+        if (prefetch && now >= prepare_at) {
+            prefetch = 0;
+            prepare_job(1);
+            continue;
+        }
+        int wait = (int)((prefetch ? prepare_at : deadline) - now);
+        if (poll(fds, 3, wait) < 0) {
             if (errno != EINTR) error = errno;
             continue;
         }
@@ -287,15 +326,18 @@ static _Noreturn void serve(void) {
     // A stock cold boot and a clean template both promise a ready shell.
     first_shell = 1;
 #endif
-    prepare_job();
+    prepare_job(0);
     if (first_shell) {
         char ready;
         if (!next_job.pid || transfer(next_job.output, &ready, 1, 0) || ready != 'R')
             die("initial shell");
         first_shell = 0;
     }
-    if (dprintf(1, "!{\"ready\":\"tachyon-sdk/2\",\"arch\":\"%s\",\"uid\":%u,\"reseed\":true}\n",
-                arch, (unsigned)getuid()) < 0) _exit(1);
+    unsigned char hello[128];
+    int len = snprintf((char *)hello, sizeof(hello),
+                       "!{\"ready\":\"tachyon-sdk/2\",\"arch\":\"%s\",\"uid\":%u,\"reseed\":true}\n",
+                       arch, (unsigned)getuid());
+    if (len <= 0 || (size_t)len >= sizeof(hello) || console_io(hello, (size_t)len, 1)) _exit(1);
     static unsigned char input[MAX_PACKET], reply[MAX_REPLY + 6];
     for (;;) {
         uint16_t size;
@@ -309,6 +351,10 @@ static _Noreturn void serve(void) {
         reply[4] = input[2];
         reply[5] = result < 0 ? -result : 0;
         if (console_io(reply, total, 1)) _exit(1);
-        prepare_job();
+#ifdef __x86_64__
+        // Do not hold up a freshly forked shell on a single vCPU.
+        idle = next_job.pid != 0;
+#endif
+        prepare_job(0);
     }
 }

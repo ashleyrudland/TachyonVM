@@ -64,6 +64,9 @@ def build(arch, source, init, bash, output, *, external_node=False):
     put("etc/group", stat.S_IFREG | 0o444, b"root:x:0:\nnogroup:x:65534:\n")
     put("usr/bin/bash", stat.S_IFREG | 0o555, bash)
     for name, member in sorted(files.items()):
+        if external_node and arch == "x86_64" and name not in (loader, "lib/x86_64-linux-gnu/libc.so.6"):
+            # PID 1 overlays /usr/bin and the library directory with the read-only image.
+            continue
         if external_node and name == "usr/bin/node":
             # PID 1 bind-mounts just the read-only executable here.
             put(name, stat.S_IFREG | 0o555)

@@ -20,6 +20,17 @@ mkdir -p .assets/sdk "$out"
 tmp=$(mktemp -d "$out/kernel.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
+config="$PWD/sdk/guest/kernel.config"
+case ${1:-smp} in
+    smp) name=vmlinux; topology="SMP X86_MPPARSE" ;;
+    single)
+        name=vmlinux-1
+        topology=
+        sed -e 's/^CONFIG_SMP=y$/CONFIG_SMP=n/' -e 's/^CONFIG_NR_CPUS=8$/CONFIG_NR_CPUS=1/' \
+            "$config" > "$tmp/single.config"
+        config="$PWD/$tmp/single.config" ;;
+    *) echo "Usage: sdk/guest/kernel.sh [smp|single]" >&2; exit 2 ;;
+esac
 
 verify() {
     printf '%s  %s\n' "$sha" "$1" | sha256sum -c - >/dev/null
@@ -31,17 +42,21 @@ if [ ! -f "$cache" ] || ! verify "$cache"; then
     mv "$tmp/$archive" "$cache"
 fi
 
-echo "Building Linux $version for the x86_64 SDK guest ($jobs jobs)"
+echo "Building Linux $version for the x86_64 SDK guest ($name, $jobs jobs)"
 tar -xJf "$cache" --no-same-owner -C "$tmp"
 src=$tmp/linux-$version
 export KBUILD_BUILD_TIMESTAMP='2026-01-01 00:00:00 UTC'
 export KBUILD_BUILD_USER=tachyon KBUILD_BUILD_HOST=builder KBUILD_BUILD_VERSION=1
 export LC_ALL=C TZ=UTC
-make -s -C "$src" ARCH=x86_64 KCONFIG_ALLCONFIG="$PWD/sdk/guest/kernel.config" allnoconfig
+make -s -C "$src" ARCH=x86_64 KCONFIG_ALLCONFIG="$config" allnoconfig
+if [ "$name" = vmlinux-1 ]; then
+    grep -Fqx 'CONFIG_NR_CPUS=1' "$src/.config"
+    ! grep -Fqx 'CONFIG_SMP=y' "$src/.config" || exit 1
+fi
 
 # Kconfig silently ignores settings with unmet dependencies. Require the
 # confinement, command channel and runtime drivers to be built in.
-for option in X86_64 SMP X86_MPPARSE KVM_GUEST BLK_DEV_INITRD BINFMT_ELF BINFMT_SCRIPT \
+for option in X86_64 $topology KVM_GUEST BLK_DEV_INITRD BINFMT_ELF BINFMT_SCRIPT \
               CPU_MITIGATIONS RETPOLINE RETHUNK STRICT_KERNEL_RWX STACKPROTECTOR_STRONG \
               MULTIUSER SECCOMP SECCOMP_FILTER UNIX FUTEX EPOLL EVENTFD PROC_FS TMPFS \
               SERIAL_8250 X86_IOPL_IOPERM DEVTMPFS VIRTIO_MMIO VIRTIO_PMEM \
@@ -54,5 +69,5 @@ for option in X86_64 SMP X86_MPPARSE KVM_GUEST BLK_DEV_INITRD BINFMT_ELF BINFMT_
 done
 make -s -C "$src" ARCH=x86_64 -j"$jobs" vmlinux
 test -s "$src/vmlinux"
-mv "$src/vmlinux" "$out/vmlinux"
-echo "Built $out/vmlinux"
+mv "$src/vmlinux" "$out/$name"
+echo "Built $out/$name"

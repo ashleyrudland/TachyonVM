@@ -14,17 +14,59 @@ node sdk/bench/direct.mjs --sdk current=. --rounds 30 > direct.json
 node sdk/bench/direct.mjs --sdk current=. --modes auto --suite exec --rounds 30 > first-use.json
 node sdk/bench/direct.mjs --sdk current=. --modes auto --suite node --rounds 50 > first-node.json
 python3 sdk/bench/first-start.py --sdk . --rounds 100 --limit-ms 100 > first-start.json
+python3 sdk/bench/first-start.py --sdk . --rounds 100 --suite node > first-js.json
 ```
 
 Use `--port` if Bloodbox listens on a port other than 8080. Add `--sdk baseline=/path/to/another/built/checkout` to either command to compare revisions. Each checkout needs its own built SDK, guest image, kernel and VMM. The HTTP driver can also run without `--bloodbox`. Its optional `--journal fresh.jsonl` records each completed trial.
 
-Build each revision with `make sdk` and keep its [guest files](../README.md#run-the-examples) together for the whole run. Current stock x86-64 Linux guests boot `build/sdk/x86_64/vmlinux` with `boot.cpio` and read Node.js from the image selected by `runtime.sha256`. Durable resume needs the original read-only `node-<sha256>.ext4`. Earlier revisions used a general-purpose kernel with a self-contained `guest.cpio`. Record which layout each revision uses when comparing boot and Node.js latency.
+Build each revision with `make sdk` and keep its [guest files](../README.md#run-the-examples) together for the whole run. Current stock x86-64 Linux guests use `build/sdk/x86_64/vmlinux-1` for one vCPU and `vmlinux` for larger guests. Both use `boot.cpio` and the read-only runtime selected by `runtime.sha256`. Durable resume needs the original read-only `node-<sha256>.ext4`. Earlier revisions used a general-purpose kernel with a self-contained `guest.cpio`. Record which layout each revision uses when comparing boot and Node.js latency.
 
-For a first-call check, `first-start.py` runs the direct driver in a new Node.js process with an empty store for every sample. It alternates forced cold boots and default starts. Both must report `bootSource === "cold"` and execute the shell checks. The timer starts immediately before `Sandbox.start()` and stops when that promise resolves. The report also includes the interval through the first verified command reply. Process launch, module imports and background template completion are outside the start timer. The host filesystem cache is left intact. Omit `--limit-ms` to record results without checking a threshold.
+For a first-call check, `first-start.py` runs the direct driver in a new Node.js process with an empty store for every sample. It alternates forced cold boots and default starts. Both must report `bootSource === "cold"`. With the default shell suite, `--limit-ms` checks the time from just before `Sandbox.start()` until the promise resolves. With `--suite node`, it checks the entire interval through the first JavaScript reply. In that suite the first and only command is `node -p '6*7'`. The driver rejects any result other than `42` followed by a newline, an empty error stream and a successful exit. Process launch, module imports and background template completion are outside the start timer. The host filesystem cache is left intact. Omit `--limit-ms` to record results without checking a threshold.
 
-## Reproduce the SDK startup comparison
+## Fresh Linux boot through the first JavaScript reply
 
-The [Linux SDK samples](../../results/linux/sdk-start.json) compare this build with [92b9161](https://github.com/ashleyrudland/TachyonVM/commit/92b91610317ba51a28d3bd6c965c76471ce0483b) on one x86-64 KVM host. Both ran as the same unprivileged user with one guest vCPU, 512 MiB of guest RAM and the same local filesystem. Build both checkouts first. Set `PREVIOUS` to the older checkout and run these commands from the current one.
+The [JavaScript comparison](../../results/linux/sdk-javascript.json) uses [22314b9](https://github.com/ashleyrudland/TachyonVM/commit/22314b962ff1e48fdeef885dd88cbbcf26e4bc84) as the baseline. Both revisions ran on the same x86-64 KVM host as an unprivileged user with one guest vCPU, 512 MiB of RAM and networking disabled. The comparison includes all 160 paired trials for each configuration and all 100 fresh-controller trials per mode. The host file cache was left intact.
+
+`startToNode` measures a single interval from just before `Sandbox.start()` through the first verified reply from `node -p '6*7'`. The cold series boots Linux for every sample and bypasses templates. The paired driver reuses the controller, alternates the revisions and deletes each VM. The separate `node-first` series starts a new controller with an empty store for every trial. The default mode can prepare a template in the background. Both modes verify a cold boot.
+
+| First JavaScript reply | Trials | Median | p95 | Under 100 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline, cold boot | 160 | 104.21 ms | 115.05 ms | 10 |
+| Current, cold boot | 160 | 84.30 ms | 90.28 ms | 160 |
+| Current, fresh controller, cold boot | 100 | 90.39 ms | 97.63 ms | 97 |
+| Current, fresh controller, default start | 100 | 90.64 ms | 96.93 ms | 98 |
+
+The four p95s that increased in the original comparison all fell in this run.
+
+| Operation | Baseline p95 | Current p95 |
+| --- | ---: | ---: |
+| Cold guest, shell arithmetic | 2.035 ms | 1.725 ms |
+| Cold guest, first command after durable resume | 2.787 ms | 2.574 ms |
+| Cold guest, first command after in-memory resume | 1.393 ms | 0.787 ms |
+| Template guest, Node after shell commands | 59.699 ms | 48.698 ms |
+
+Across the five paired series, 47 of 53 p95s were lower. Six were higher. Node after shell commands in a cold guest added 3.18 ms. Node after durable resume added 1.48 ms in the cold series and 2.97 ms in the template series. The external command added 0.14 ms in the cold series. In-memory pause added 0.003 ms after cold boot and 0.062 ms after a template start. These are observed differences on one host. Small changes can vary across runs.
+
+Run `python3 -B sdk/bench/p95.py` to see all 53 paired p95s and both fresh-controller modes. A positive change means the operation took longer. Each row in the archive follows its series’ `metrics` array. Use `python3 -B linux/verify_results.py` to check the sample counts, timing boundaries and sub-100 ms JavaScript targets offline.
+
+To repeat the comparison, build both revisions, set `PREVIOUS` to the baseline checkout and run from the new checkout.
+
+```sh
+for mode in cold template; do
+  node sdk/bench/direct.mjs --sdk previous="$PREVIOUS" --sdk current=. \
+    --modes "$mode" --suite node --rounds 160 > "node-$mode.json"
+  node sdk/bench/direct.mjs --sdk previous="$PREVIOUS" --sdk current=. \
+    --modes "$mode" --suite full --rounds 160 > "$mode.json"
+done
+node sdk/bench/direct.mjs --sdk previous="$PREVIOUS" --sdk current=. \
+  --modes auto --suite exec --rounds 160 > auto.json
+python3 sdk/bench/first-start.py --sdk . --rounds 100 --suite node --limit-ms 100 > node-first.json
+python3 sdk/bench/first-start.py --sdk . --rounds 100 --limit-ms 100 > first.json
+```
+
+## Reproduce the original SDK startup comparison
+
+The [original Linux SDK samples](../../results/linux/sdk-start.json) compare [22314b9](https://github.com/ashleyrudland/TachyonVM/commit/22314b962ff1e48fdeef885dd88cbbcf26e4bc84) with [92b9161](https://github.com/ashleyrudland/TachyonVM/commit/92b91610317ba51a28d3bd6c965c76471ce0483b) on one x86-64 KVM host. Both ran as the same unprivileged user with one guest vCPU, 512 MiB of guest RAM and the same local filesystem. Build both checkouts first. Set `PREVIOUS` to the older checkout and run these commands from the newer one.
 
 ```sh
 python3 sdk/bench/first-start.py --sdk . --rounds 100 > first.json

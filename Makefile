@@ -127,9 +127,12 @@ SDK_DIR := build/sdk/$(SDK_ARCH)
 
 # The SDK has its own x86 kernel. Keep the general-purpose KVM guest unchanged.
 ifeq ($(KVM_ARCH),x86_64)
-sdk-image: $(SDK_DIR)/vmlinux
+sdk-image: $(SDK_DIR)/vmlinux $(SDK_DIR)/vmlinux-1
 $(SDK_DIR)/vmlinux: sdk/guest/kernel.sh sdk/guest/kernel.config
 	sdk/guest/kernel.sh
+# Share one verified archive and keep KERNEL_JOBS as the total build limit.
+$(SDK_DIR)/vmlinux-1: sdk/guest/kernel.sh sdk/guest/kernel.config | $(SDK_DIR)/vmlinux
+	sdk/guest/kernel.sh single
 endif
 
 # One multi-output pattern rule also works with the GNU make shipped on macOS.

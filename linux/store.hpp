@@ -69,6 +69,8 @@ struct Loader {
     // Only a KVM monitor can handle absent pages. Ordinary callers and
     // verification tools always receive a complete mapping synchronously.
     bool kvm = false;
+    // Read-only pmem guests can grow into sparse RAM immediately after resume.
+    bool prefer_large_pages = false;
     uint32_t blocked = 0;
     void allow_publication();
     uint8_t* base = nullptr;

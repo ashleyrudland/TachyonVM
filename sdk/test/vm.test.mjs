@@ -19,24 +19,37 @@ const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
 const images = fileURLToPath(new URL("../../build/sdk/" + arch + "/", import.meta.url));
 
 async function checkNode(vm, mounted) {
-  const result = await vm.run(`set -eu
+  const result = await vm.run(`set -euo pipefail
     [[ -f /usr/bin/node && -x /usr/bin/node && ! -L /usr/bin/node && ! -w /usr/bin/node ]]
-    [[ ! -e /runtime && ! -e /dev/pmem0 ]]
+    [[ ! -e /runtime && ! -L /runtime && ! -e /dev/pmem0 && ! -L /dev/pmem0 ]]
     if (exec 8<>/usr/bin/node) 2>/dev/null; then exit 73; fi
     node -p 'process.getuid() + " " + process.execPath + " " + (6 * 7)'
-    awk '$2 == "/usr/bin/node" { print $4 }' /proc/self/mounts`);
+    printf 'two\\none\\ntwo\\n' | /bin/sh -c 'sort -u' | grep -x two
+    awk '{ print $2, $4 }' /proc/self/mounts`);
   assert.equal(result.exitCode, 0, result.stderr);
-  const [identity, options] = result.stdout.trim().split("\n");
+  const [identity, filtered, ...rows] = result.stdout.trim().split("\n");
   assert.equal(identity, "65534 /usr/bin/node 42");
-  if (mounted) {
-    const flags = options?.split(",");
-    for (const flag of ["ro", "nosuid", "nodev"]) assert(flags?.includes(flag), result.stdout);
-  } else {
-    assert.equal(options, undefined, "The self-contained archive needs no Node mount");
+  assert.equal(filtered, "two");
+  const mounts = new Map(rows.map(row => row.split(" ")));
+  assert(!mounts.has("/runtime") && !mounts.has("/dev"), result.stdout);
+  const lib = "/lib/x86_64-linux-gnu";
+  const hybrid = ["/usr/bin", "/usr/bin/bash", lib, lib + "/libc.so.6"];
+  // Older x86 images and ARM mount just Node. Any directory or nested
+  // file mount on a new x86 image must come with the entire protected tree.
+  const required = mounted ? ["/usr/bin/node"] : [];
+  if (hybrid.some(path => mounts.has(path))) {
+    assert(mounted && arch === "x86_64", result.stdout);
+    required.push(...hybrid);
+  }
+  if (!mounted) assert(!mounts.has("/usr/bin/node"), result.stdout);
+  for (const path of required) {
+    const flags = mounts.get(path)?.split(",");
+    for (const flag of ["ro", "nosuid", "nodev"])
+      assert(flags?.includes(flag), `Missing ${flag} on ${path}\n${result.stdout}`);
   }
 }
 
-test("a fresh guest exposes only the read-only Node executable", async t => {
+test("a fresh guest exposes a read-only runtime and hides its staging device", async t => {
   const vm = await start({ bootMode: "cold" });
   t.after(() => vm.delete());
   assert.equal(vm.bootSource, "cold");
@@ -136,6 +149,24 @@ test("multiline scripts preserve literal text and command output cannot imperson
     exitCode: 23, signal: null, timedOut: false, truncated: false,
   });
   assert.equal((await vm.run("printf ready")).stdout, "ready");
+});
+
+test("a full command frame reaches a fresh shell after a long job and memory resume", async t => {
+  const vm = await start({ bootMode: "cold" });
+  t.after(() => vm.delete());
+  const first = await vm.run("printf %s \"$$\"");
+  const slow = await vm.run("export PRIOR=1; cd /; sleep 0.04; printf %s \"$$\"");
+  assert.equal(slow.exitCode, 0, slow.stderr);
+  assert.notEqual(first.stdout, slow.stdout);
+  await vm.pause({ mode: "memory" });
+  await vm.resume();
+  // Four header bytes, four timeout bytes, and two terminating NULs.
+  const prefix = '[[ "$PWD" = /tmp && ! -v PRIOR && ! -e /proc/self/fd/3 ]] || exit 1; printf ';
+  const body = "z".repeat(4096 - 10 - Buffer.byteLength(prefix));
+  const result = await vm.run(prefix + body);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.stdout, body);
+  assert.equal((await vm.run("printf next")).stdout, "next");
 });
 
 test("signals and timeouts leave no running children and the guest remains controllable", async t => {

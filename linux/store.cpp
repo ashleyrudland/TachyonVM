@@ -871,6 +871,10 @@ void populate(const Input& in, Loader& job) {
 #else
     if (h.cpu.sregs.cr3 < RamSize) publish(&job.priority, h.cpu.sregs.cr3 / Huge);
 #endif
+    // A restored Linux process often grows into partially used RAM. For
+    // read-only pmem guests retain huge-page eligibility in up to eight
+    // sparse regions (at most 16 MiB extra). Empty regions stay untouched.
+    unsigned expanded = 0;
     auto materialize = [&](unsigned worker, unsigned g) {
         if (g >= Groups || !claim(job.phase + g, Pending, Encoding)) return;
         // Materialize sparsely occupied extents with base pages. Count decoded
@@ -880,7 +884,10 @@ void populate(const Input& in, Loader& job) {
             for (auto tag : h.entries[g * Group + j].tag) pages += tag != Zero;
         // MREMAP_DONTUNMAP moves the PTEs away, leaving a zero-on-demand
         // source. Each worker owns a separate sparse and dense source.
-        const unsigned slot = worker + (pages * Page <= 640 * 1024 ? 0 : Workers);
+        bool sparse = pages * Page <= 640 * 1024;
+        if (sparse && job.prefer_large_pages &&
+            __atomic_fetch_add(&expanded, 1u, __ATOMIC_RELAXED) < 8) sparse = false;
+        const unsigned slot = worker + (sparse ? 0 : Workers);
         uint8_t* src = staging.data + slot * Huge;
 #ifdef MADV_POPULATE_WRITE
         if (pages * Page == Huge) madvise(src, Huge, MADV_POPULATE_WRITE);

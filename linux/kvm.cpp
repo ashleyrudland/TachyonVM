@@ -6,6 +6,7 @@
 #include "../src/api_devices.hpp"
 #include "acpi.hpp"
 #include <exception>
+#include <poll.h>
 #include <thread>
 #endif
 #include <algorithm>
@@ -81,25 +82,25 @@ struct File {
 
 #ifdef TACHYON_API
 // Preserve the private anonymous RAM mapping used by snapshots. Large
-// initramfs images can fault in and copy both halves concurrently. Split on
+// ELF segments and initramfs images can use two readers. Split on
 // a host huge-page boundary so the two readers never fault the same page.
-void load_initrd(const File& archive, uint8_t* dst) {
-    if (archive.size < (64ull << 20)) return archive.get(dst, archive.size);
+void load_parallel(const File& file, uint8_t* dst, uint64_t size, uint64_t offset = 0) {
+    if (size < (8ull << 20)) return file.get(dst, size, offset);
     constexpr uintptr_t huge = 2ull << 20;
-    const auto middle = ((uintptr_t(dst) + archive.size / 2) & ~(huge - 1)) - uintptr_t(dst);
+    const auto middle = ((uintptr_t(dst) + size / 2) & ~(huge - 1)) - uintptr_t(dst);
     std::exception_ptr error;
     std::jthread tail;
     try {
         tail = std::jthread([&] {
-            try { archive.get(dst + middle, archive.size - middle, middle); }
+            try { file.get(dst + middle, size - middle, offset + middle); }
             catch (...) { error = std::current_exception(); }
         });
     } catch (const std::exception&) {
         // A host thread or memory limit should not prevent a serial boot.
-        return archive.get(dst, archive.size);
+        return file.get(dst, size, offset);
     }
     // jthread also joins during unwinding if the first read fails.
-    archive.get(dst, middle);
+    file.get(dst, middle, offset);
     tail.join();
     if (error) std::rethrow_exception(error);
 }
@@ -274,6 +275,23 @@ Boot load_guest(void* memory, const char* kernel, const char* initrd, const char
             e.e_phoff <= image.size && e.e_phnum * sizeof(Elf64_Phdr) <= image.size - e.e_phoff,
             "expected a little-endian x86-64 Linux vmlinux ELF image");
     Boot b{e.e_entry, Params, 0, (guest_bytes - archive_bytes) & ~4095ull, archive_bytes};
+#ifdef TACHYON_API
+    // The kernel and initramfs occupy disjoint ranges. Each segment is
+    // bounds-checked against b.initrd before any write below. Keep the
+    // existing split reader for large archives and avoid threads for tiny ones.
+    std::exception_ptr initrd_error;
+    std::jthread reader;
+    if (archive_bytes >= (2ull << 20) && archive_bytes < (64ull << 20)) {
+        try {
+            reader = std::jthread([&, dst = ram + b.initrd] {
+                try { archive->get(dst, archive_bytes); }
+                catch (...) { initrd_error = std::current_exception(); }
+            });
+        } catch (const std::exception&) {
+            // Use the serial path when a worker thread is unavailable.
+        }
+    }
+#endif
     bool entry_found = false;
     for (unsigned i = 0; i < e.e_phnum; ++i) {
         Elf64_Phdr ph{};
@@ -282,14 +300,22 @@ Boot load_guest(void* memory, const char* kernel, const char* initrd, const char
         require(ph.p_paddr >= High && ph.p_paddr < b.initrd &&
                 ph.p_memsz <= b.initrd - ph.p_paddr && ph.p_filesz <= ph.p_memsz,
                 "invalid or overlapping ELF segment");
+#ifdef TACHYON_API
+        if (reader.joinable()) load_parallel(image, ram + ph.p_paddr, ph.p_filesz, ph.p_offset);
+        else image.get(ram + ph.p_paddr, ph.p_filesz, ph.p_offset);
+#else
         image.get(ram + ph.p_paddr, ph.p_filesz, ph.p_offset);
+#endif
         std::memset(ram + ph.p_paddr + ph.p_filesz, 0, ph.p_memsz - ph.p_filesz);
         b.kernel_end = std::max<uint64_t>(b.kernel_end, ph.p_paddr + ph.p_memsz);
         if ((ph.p_flags & PF_X) && b.pc - ph.p_paddr < ph.p_filesz) entry_found = true;
     }
     require(entry_found, "no executable ELF segment at physical kernel entry");
 #ifdef TACHYON_API
-    if (archive) load_initrd(*archive, ram + b.initrd);
+    if (reader.joinable()) {
+        reader.join();
+        if (initrd_error) std::rethrow_exception(initrd_error);
+    } else if (archive) load_parallel(*archive, ram + b.initrd, archive_bytes);
     else b.initrd = 0;
 #else
     archive.get(ram + b.initrd, b.initrd_bytes);
@@ -809,22 +835,45 @@ int Machine::run() {
             // descriptor is supplied by the guest. KVM bounds each string
             // operation to the validated run buffer above. COM1 still wakes
             // a sleeping guest, so idle VMs do not spin.
+            // A direct read either returns queued data or rearms COM1
+            // atomically under the bus lock. 0x4f1 never waits. On 0x4f2
+            // a single idle vCPU can sleep briefly on the control pipe
+            // instead of taking an interrupt for the next small request.
+            if ((io.port == 0x4f1 || io.port == 0x4f2) && uart_.is_bulk() &&
+                io.direction == KVM_EXIT_IO_IN && io.size == 2 && n == 2) {
+                if (io.port == 0x4f2 && smp.count == 1 && !input_.count &&
+                    uart_.bulk == SerialState::Direct) {
+                    pollfd control{0, POLLIN, 0};
+                    const timespec timeout{0, 250000};
+                    if (ppoll(&control, 1, &timeout, nullptr) > 0 ||
+                        __atomic_load_n(&run_->immediate_exit, __ATOMIC_ACQUIRE)) {
+                        // Service the control command before retrying. Never
+                        // take a frame out of order or consume it here.
+                        const uint16_t retry = 0xfffe;
+                        std::memcpy(data, &retry, 2);
+                        return -1;
+                    }
+                }
+                const uint16_t size = input_.next(uart_);
+                std::memcpy(data, &size, 2);
+                break;
+            }
             if (io.port == 0x4f0) {
                 constexpr uint32_t signature = 0x32435654; // TVC2
                 const bool reading = io.direction == KVM_EXIT_IO_IN;
                 if (io.size == 4 && n == 4) {
                     if (reading) {
-                        const uint32_t status = signature | (uart_.bulk == SerialState::Bulk ? 0x80000000u : 0u);
+                        const uint32_t status = signature | (uart_.is_bulk() ? 0x80000000u : 0u);
                         std::memcpy(data, &status, 4);
                     } else if (!std::memcmp(data, &signature, 4) && !uart_.count && !input_.count) {
                         uart_.bulk = SerialState::Bulk;
                     }
-                } else if (uart_.bulk == SerialState::Bulk && reading && io.size == 2 && n == 2) {
+                } else if (uart_.is_bulk() && reading && io.size == 2 && n == 2) {
                     const uint16_t size = input_.available();
                     std::memcpy(data, &size, 2);
-                } else if (uart_.bulk == SerialState::Bulk && reading && io.size == 1) {
+                } else if (uart_.is_bulk() && reading && io.size == 1) {
                     input_.receive(data, unsigned(n));
-                } else if (uart_.bulk == SerialState::Bulk && !reading && io.size == 2 && n == 2) {
+                } else if (uart_.is_bulk() && !reading && io.size == 2 && n == 2) {
                     uint16_t size;
                     std::memcpy(&size, data, 2);
                     if (!size || size > 64) break;
