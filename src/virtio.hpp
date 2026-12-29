@@ -79,6 +79,12 @@ public:
     void set_rate(uint64_t bytes, uint64_t bytes_ms, uint64_t bytes_burst,
                   uint64_t ops, uint64_t ops_ms, uint64_t ops_burst);
     bool rate_limited() const;
+    // Queue restoration checks address ranges without reading RAM. Let a
+    // single-vCPU pager finish before the first real descriptor walk.
+    void before_first_dma(void (*fn)(void*), void* context) {
+        dma_barrier_ = fn;
+        dma_context_ = context;
+    }
     // A transport reset may publish a used-ring entry. Call before copying
     // the rest of the VM (RAM and interrupt controllers).
     void snapshot(DeviceState& state);
@@ -101,6 +107,8 @@ protected:
     virtual int process(unsigned queue, Chain& chain) = 0;
 
 private:
+    void (*dma_barrier_)(void*) = nullptr;
+    void* dma_context_ = nullptr;
     struct Bucket {
         double capacity = 0, per_ns = 0, credit = 0;
         uint64_t updated = 0, limit = 0, refill = 0, initial = 0;

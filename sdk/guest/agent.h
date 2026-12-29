@@ -114,6 +114,7 @@ struct job {
     int output, errors, failure, submit;
 };
 static struct job next_job;
+static int first_shell;
 static char *const defaults[] = {"PATH=/usr/bin:/bin", "HOME=/tmp", "LANG=C", "TZ=UTC", NULL};
 
 static int launch_job(struct job *job, char *cmd, char *cwd, char *const *env) {
@@ -129,9 +130,13 @@ static int launch_job(struct job *job, char *cmd, char *cwd, char *const *env) {
     if (!pid) {
         // FD 3 replaces the seed socket and is closed before any user code.
         // Read a single NUL-terminated script verbatim, including newlines.
-        char wait_script[] = "IFS= read -r -d '' -u 3 BASH_EXECUTION_STRING || exit 125; "
-                             "exec 3<&-; RANDOM=$SRANDOM; SECONDS=0; "
-                             "builtin eval -- \"$BASH_EXECUTION_STRING\"";
+        // The agent consumes this byte before it advertises readiness.
+        // Subsequent commands never signal or wait.
+#define WAIT_SCRIPT "IFS= read -r -d '' -u 3 BASH_EXECUTION_STRING || exit 125; " \
+                    "exec 3<&-; RANDOM=$SRANDOM; SECONDS=0; " \
+                    "builtin eval -- \"$BASH_EXECUTION_STRING\""
+        char *wait_script = first_shell ? "printf R; " WAIT_SCRIPT : WAIT_SCRIPT;
+#undef WAIT_SCRIPT
         char *args[] = {"/bin/bash", "--noprofile", "--norc", "-c", "--",
                         cmd ? cmd : wait_script, NULL};
         signal(SIGPIPE, SIG_DFL);
@@ -278,7 +283,17 @@ static _Noreturn void serve(void) {
     const char arch[] = "arm64";
 #endif
     signal(SIGPIPE, SIG_IGN);
+#ifdef TACHYON_NODE_PMEM
+    // A stock cold boot and a clean template both promise a ready shell.
+    first_shell = 1;
+#endif
     prepare_job();
+    if (first_shell) {
+        char ready;
+        if (!next_job.pid || transfer(next_job.output, &ready, 1, 0) || ready != 'R')
+            die("initial shell");
+        first_shell = 0;
+    }
     if (dprintf(1, "!{\"ready\":\"tachyon-sdk/2\",\"arch\":\"%s\",\"uid\":%u,\"reseed\":true}\n",
                 arch, (unsigned)getuid()) < 0) _exit(1);
     static unsigned char input[MAX_PACKET], reply[MAX_REPLY + 6];

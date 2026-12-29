@@ -22,7 +22,9 @@ async function trial(): Promise<Sample> {
     return value;
   }
 
-  const vm = await time("start", () => Sandbox.start({ timeoutMs: 60_000, cleanupOnTimeout: false }));
+  const vm = await time("start", () => Sandbox.start({
+    bootMode: "template", timeoutMs: 60_000, cleanupOnTimeout: false,
+  }));
   try {
     if (vm.bootSource !== "template") throw new Error("Expected a prepared template");
     await time("files.write", () => vm.files.write("/tmp/answer.js", "console.log(6 * 7)"));
@@ -47,6 +49,8 @@ process.env.TACHYONVM_HOME = home;
 const samples: Sample[] = [];
 let preparationMs: number;
 try {
+  // A default first start can return before its template is ready.
+  // Wait for preparation separately so every measured start uses it.
   const before = performance.now();
   await Sandbox.prepare();
   preparationMs = performance.now() - before;

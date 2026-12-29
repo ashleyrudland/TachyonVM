@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Check the published Linux comparisons offline, including the unprivileged run records."""
 import json
+import math
 from pathlib import Path
+import statistics
 from types import SimpleNamespace
 
 if __package__:
@@ -16,6 +18,35 @@ else:
     import save_series
 
 require = report.require
+
+
+def check_sdk_start(doc):
+    require(doc["unit"] == "ms" and doc["warmups"] == 0, "Unexpected SDK units or warmups")
+    require(doc["guest"] == dict(vcpus=1, memoryMiB=512, internet=False), "Unexpected SDK guest")
+    series = doc["series"]
+    require(set(series) == {"first", "cold", "auto", "template", "node-cold", "node-template"},
+            "Missing SDK series")
+    for mode, group in series.items():
+        keys = group["metrics"]
+        command, total = ("node", "startToNode") if mode.startswith("node-") else ("first", "startToFirst")
+        require(len(keys) == len(set(keys)) and {"start", command, total} <= set(keys),
+                f"Invalid SDK metrics in {mode}")
+        fresh = mode == "first"
+        labels = {"cold", "auto"} if fresh else {"previous", "current"}
+        require(set(group) == labels | {"metrics"}, f"Incomplete SDK comparison in {mode}")
+        for label in labels:
+            rows = group[label]
+            require(len(rows) == (100 if fresh else 60), f"Missing SDK samples in {mode}/{label}")
+            for row in rows:
+                require(len(row) == len(keys) and all(math.isfinite(v) and v > 0 for v in row),
+                        "Invalid SDK timing")
+                sample = dict(zip(keys, row))
+                require(sample[total] + 0.000002 >= sample["start"] + sample[command],
+                        "SDK first reply omits part of startup")
+            if fresh or (label == "current" and not mode.endswith("template")):
+                times = [row[keys.index("start")] for row in rows]
+                p95 = statistics.quantiles(times, n=20, method="exclusive")[18]
+                require(p95 < 100, f"SDK {mode}/{label} start p95 exceeded the target")
 
 
 def check_credentials(name, doc, uid):
@@ -50,6 +81,8 @@ def check_probe(doc, env, builds):
 
 
 def verify(directory):
+    check_sdk_start(json.loads((directory / "sdk-start.json").read_text()))
+
     def table(name, generated):
         require((directory / (name + ".md")).read_text() == generated, f"{name}.md differs from raw results")
 
@@ -118,7 +151,7 @@ def verify(directory):
         require(computed == doc, f"{name}: stale derived statistics")
         table(name, module.markdown(computed))
     status = "archived privilege flags" if group else "process credentials"
-    print(f"Verified nine reports, paired intervals, guest and monitor hashes, and {status}.")
+    print(f"Verified SDK startup samples, nine reports, paired intervals, guest and monitor hashes, and {status}.")
 
 
 if __name__ == "__main__":

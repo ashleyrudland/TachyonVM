@@ -385,6 +385,10 @@ void Device::drain(unsigned index) {
     if (!active() || index >= count_) return;
     Queue& q = queues_[index];
     if (!q.ready) return;
+    if (dma_barrier_) {
+        dma_barrier_(dma_context_);
+        dma_barrier_ = nullptr;
+    }
     q.pending = false;
     auto* table = memory_.map(q.table, 16 * q.size);
     auto* avail = memory_.map(q.avail, 4 + 2 * q.size);

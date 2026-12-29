@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { GuestError, Sandbox, start } from "@tachyonvm/sdk";
 
 async function tempDir(t) {
@@ -13,6 +14,44 @@ async function tempDir(t) {
   t.after(() => rm(path, { recursive: true, force: true }));
   return path;
 }
+
+const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
+const images = fileURLToPath(new URL("../../build/sdk/" + arch + "/", import.meta.url));
+
+async function checkNode(vm, mounted) {
+  const result = await vm.run(`set -eu
+    [[ -f /usr/bin/node && -x /usr/bin/node && ! -L /usr/bin/node && ! -w /usr/bin/node ]]
+    [[ ! -e /runtime && ! -e /dev/pmem0 ]]
+    if (exec 8<>/usr/bin/node) 2>/dev/null; then exit 73; fi
+    node -p 'process.getuid() + " " + process.execPath + " " + (6 * 7)'
+    awk '$2 == "/usr/bin/node" { print $4 }' /proc/self/mounts`);
+  assert.equal(result.exitCode, 0, result.stderr);
+  const [identity, options] = result.stdout.trim().split("\n");
+  assert.equal(identity, "65534 /usr/bin/node 42");
+  if (mounted) {
+    const flags = options?.split(",");
+    for (const flag of ["ro", "nosuid", "nodev"]) assert(flags?.includes(flag), result.stdout);
+  } else {
+    assert.equal(options, undefined, "The self-contained archive needs no Node mount");
+  }
+}
+
+test("a fresh guest exposes only the read-only Node executable", async t => {
+  const vm = await start({ bootMode: "cold" });
+  t.after(() => vm.delete());
+  assert.equal(vm.bootSource, "cold");
+  await checkNode(vm, true);
+});
+
+test("the self-contained guest.cpio still boots and resumes without a Node device", async t => {
+  const vm = await start({ initrdPath: join(images, "guest.cpio") });
+  t.after(() => vm.delete());
+  await checkNode(vm, false);
+  await vm.pause();
+  await vm.resume();
+  assert.equal(vm.bootSource, "snapshot");
+  await checkNode(vm, false);
+});
 
 test("Bash runs in an unprivileged Linux guest with no host mounts, environment or network", async t => {
   const dir = await tempDir(t);
@@ -195,7 +234,11 @@ test("pause, resume, snapshot and independent restore preserve guest state", asy
   await vm.snapshot(checkpoint);
   assert.equal(vm.state, "paused");
   assert.equal((await stat(checkpoint)).mode & 0o077, 0);
+  const metadata = JSON.parse(await readFile(join(checkpoint, "sdk.json"), "utf8"));
+  const digest = (await readFile(join(images, "runtime.sha256"), "utf8")).trim();
+  assert.equal(metadata.nodeImage, digest);
   await vm.resume();
+  await checkNode(vm, true);
   await assert.rejects(vm.snapshot(checkpoint), { code: "EEXIST" });
   assert.equal(vm.state, "running");
   await vm.files.write("/tmp/state", "changed");
@@ -205,6 +248,7 @@ test("pause, resume, snapshot and independent restore preserve guest state", asy
   await assert.rejects(Sandbox.restore(checkpoint, { vcpus: 1 }), /does not match/);
   const clone = await Sandbox.restore(checkpoint);
   t.after(() => clone.delete());
+  await checkNode(clone, true);
   assert.equal(await clone.files.read("/tmp/state"), "original");
   assert.equal((await clone.run("echo live")).stdout, "live\n");
 });

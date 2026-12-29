@@ -75,7 +75,7 @@ Each column pairs TachyonVM with one Bloodbox implementation in a separate run. 
 
 The second command after a prepared start was effectively tied in the Rust comparison. Each pair used the same local HTTP client, one vCPU per guest, 512 MiB of guest RAM and no guest internet access. Each product used its own guest image and shell. Bloodbox ran on Firecracker. These timings include the local API round trip.
 
-Fresh starts use `bootMode: "cold"` to skip saving a template. Prepared starts use a snapshot created before the trial. The default SDK start on an empty worker also saves a template for future use.
+These results used [TachyonVM 92b9161](https://github.com/ashleyrudland/TachyonVM/commit/92b91610317ba51a28d3bd6c965c76471ce0483b) with a self-contained guest image. Fresh starts used `bootMode: "cold"` to skip templates. Prepared starts used a snapshot created before the trial. The current [SDK](sdk/README.md#prepare-a-linux-worker) boots a smaller image and prepares a template in the background on the first default start.
 
 [Timing samples](results/linux/bloodbox.json) · [Method and reproduction steps](sdk/bench/README.md#reproduce-the-bloodbox-comparison)
 
@@ -402,7 +402,7 @@ On Apple silicon, `make node-demo` boots Linux in TachyonVM and evaluates `6 * 7
 
 ### Local TypeScript SDK
 
-Run `make sdk-demo` to try the [TypeScript SDK](sdk/README.md). On Linux KVM, run `make sdk-prepare` once on each worker under the account that will launch sandboxes. The SDK can then start independent VMs from a clean, local boot snapshot.
+Run `make sdk-demo` to try the [TypeScript SDK](sdk/README.md). On a worker with no template, `Sandbox.start()` boots Linux and returns when the guest accepts commands. A separate clean VM saves a template for future starts in the background. To have a template ready before the first request, run `make sdk-prepare` on each worker under the account that will launch sandboxes.
 
 ```ts
 import { Sandbox } from "@tachyonvm/sdk";

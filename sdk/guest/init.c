@@ -87,7 +87,7 @@ static _Noreturn void seed_helper(int channel) {
                 BPF_STMT(BPF_RET|BPF_K, SECCOMP_RET_ERRNO | EPERM)
 
 static void confine(void) {
-    // No NIC, vsock, disk or shared directories. Local socket pairs are
+    // No NIC, vsock, writable disk or shared directories. Local socket pairs are
     // needed by libuv to pipe stdout/stderr, but cannot initiate connections.
     struct sock_filter filter[] = {
         BPF_STMT(BPF_LD|BPF_W|BPF_ABS, offsetof(struct seccomp_data, arch)),
@@ -115,6 +115,35 @@ static void confine(void) {
 
 #include "agent.h"
 
+#ifdef TACHYON_NODE_PMEM
+// Give jobs the same regular /usr/bin/node as the full initramfs. Only PID 1
+// ever sees the block device. The mounted file remains executable but cannot
+// be written, used as a device or used to gain privileges.
+static void mount_node(void) {
+    const char *device = "/dev/pmem0", *source = "/runtime/node", *target = "/usr/bin/node";
+    if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC, "mode=0700"))
+        die("runtime devtmpfs");
+    struct stat media, node, bound;
+    for (int attempt = 0; stat(device, &media); ++attempt) {
+        if (errno != ENOENT || attempt >= 3000) die("runtime pmem");
+        usleep(1000);
+    }
+    if (!S_ISBLK(media.st_mode)) die("runtime device type");
+    const unsigned long flags = MS_RDONLY | MS_NOSUID | MS_NODEV;
+    // Some kernels support virtio-pmem without filesystem DAX.
+    if (mount(device, "/runtime", "ext4", flags, "noload,dax=always") &&
+        mount(device, "/runtime", "ext4", flags, "noload")) die("runtime mount");
+    if (lstat(source, &node) || !S_ISREG(node.st_mode) || node.st_uid || node.st_gid ||
+        (node.st_mode & 07777) != 0555 || node.st_size <= 0) die("runtime node");
+    if (mount(source, target, NULL, MS_BIND, NULL) ||
+        mount(NULL, target, NULL, MS_BIND | MS_REMOUNT | flags, NULL)) die("runtime bind");
+    if (umount2("/runtime", MNT_DETACH) || umount2("/dev", MNT_DETACH) ||
+        rmdir("/runtime")) die("runtime detach");
+    if (lstat(device, &media) == 0 || errno != ENOENT || lstat(target, &bound) ||
+        bound.st_dev != node.st_dev || bound.st_ino != node.st_ino) die("runtime isolation");
+}
+#endif
+
 int main(void) {
     if (getpid() != 1) return 1;
     int fd = open("/dev/ttyS0", O_RDWR | O_NOCTTY);
@@ -125,6 +154,9 @@ int main(void) {
     for (int i = 0; i < 3; ++i) if (dup2(fd, i) != i) die("stdio");
     if (fd > 2) close(fd);
     if (write(1, "\n!linux\n", 8) != 8) die("greeting");
+#ifdef TACHYON_NODE_PMEM
+    mount_node();
+#endif
     const unsigned long flags = MS_NOSUID | MS_NODEV | MS_NOEXEC;
     if (mount("proc", "/proc", "proc", flags | MS_RDONLY, NULL)) die("proc");
     if (mount("tmpfs", "/tmp", "tmpfs", flags, "size=32m,mode=1777")) die("tmpfs");

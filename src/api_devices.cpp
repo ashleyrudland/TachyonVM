@@ -93,7 +93,17 @@ struct Mapping {
         }
         check(size && size <= (2ull << 30), "invalid memory region size");
         int prot = PROT_READ | (readonly ? 0 : PROT_WRITE);
-        auto* area = mmap(nullptr, size, prot, file ? MAP_SHARED : MAP_PRIVATE | MAP_ANONYMOUS, fd, 0);
+        int flags = file ? MAP_SHARED : MAP_PRIVATE | MAP_ANONYMOUS;
+#ifdef __APPLE__
+        // HVF requires a writable host mapping even for guest read-only
+        // memory. Keep the descriptor O_RDONLY and make any host write
+        // private. The guest mapping below still forbids writes.
+        if (readonly) {
+            flags = MAP_PRIVATE;
+            prot |= PROT_WRITE;
+        }
+#endif
+        auto* area = mmap(nullptr, size, prot, flags, fd, 0);
         check(area != MAP_FAILED, "device memory mapping failed");
         region = {static_cast<uint8_t*>(area), base, size};
         slot = index + 1;
@@ -104,9 +114,11 @@ struct Mapping {
         check(ioctl(vm, KVM_SET_USER_MEMORY_REGION, &r) == 0, "KVM device memory mapping failed");
 #else
         (void)machine;
-        auto flags = readonly ? HV_MEMORY_READ : HV_MEMORY_READ | HV_MEMORY_WRITE;
-        if (!file) flags |= HV_MEMORY_EXEC;
-        check(hv_vm_map(area, base, size, flags) == HV_SUCCESS, "HVF device memory mapping failed");
+        auto access = readonly ? HV_MEMORY_READ : HV_MEMORY_READ | HV_MEMORY_WRITE;
+        // DAX can map a read-only executable straight into a guest process.
+        // Writable file mappings remain non-executable.
+        if (!file || readonly) access |= HV_MEMORY_EXEC;
+        check(hv_vm_map(area, base, size, access) == HV_SUCCESS, "HVF device memory mapping failed");
 #endif
         registered = true;
     }
@@ -183,6 +195,14 @@ unsigned ApiDevices::count() {
     while (*s) if (*s++ == '\n') ++n;
     check(n <= Max, "too many devices");
     return n;
+}
+bool ApiDevices::only_readonly_pmem() {
+    if (!count()) return false;
+    for (const auto& line : split(configuration(), '\n')) {
+        const auto f = split(line, '\x1f');
+        if (f.size() != 4 || f[0] != "pmem" || f[3] != "1") return false;
+    }
+    return true;
 }
 uint64_t ApiDevices::memory_size() {
     const char* size = std::getenv("TACHYON_RAM_MIB");
@@ -431,6 +451,10 @@ ApiDevices::ApiDevices(Machine& machine, void* memory) : impl(new Impl(machine, 
 void ApiDevices::sync_power() { impl->update_power(); }
 #endif
 ApiDevices::~ApiDevices() = default;
+void ApiDevices::before_first_dma(void (*fn)(void*), void* context) {
+    for (unsigned i = 0; i < impl->n; ++i)
+        impl->slots[i].device->before_first_dma(fn, context);
+}
 void ApiDevices::save() { impl->snapshot(false); }
 void ApiDevices::restore() { impl->snapshot(true); }
 bool ApiDevices::needs_poll() const { return impl->needs_poll(); }

@@ -559,8 +559,9 @@ int main(int argc, char** argv) try {
 #ifdef __x86_64__
     loader.kvm = true;
 #ifdef TACHYON_API
-    // DMA and parallel vCPU accesses cannot use the single-consumer pager.
-    loader.kvm = vm.smp.count == 1 && !ApiDevices::count();
+    // Read-only pmem maps its own backing. A queue barrier below prevents
+    // its flush requests from racing the single-consumer RAM pager.
+    loader.kvm = vm.smp.count == 1 && (!ApiDevices::count() || ApiDevices::only_readonly_pmem());
     if (loader.kvm) vm.fault = Loader::fault;
 #else
     vm.fault = Loader::fault;
@@ -618,9 +619,12 @@ int main(int argc, char** argv) try {
     if (!boot) load_image(snap.path, snap.saved, ram, &loader);
 #endif
 #ifdef TACHYON_API
-    if (!boot && ApiDevices::count()) loader.finish();
     ApiDevices devices(vm, ram.data);
     vm.devices = &devices;
+    if (loader.demand && ApiDevices::count()) {
+        require(ApiDevices::only_readonly_pmem(), "unsafe device during demand restore");
+        devices.before_first_dma([](void* ctx) { static_cast<Loader*>(ctx)->finish(); }, &loader);
+    }
 #endif
     if (boot) {
 #ifdef TACHYON_API
@@ -699,7 +703,7 @@ int main(int argc, char** argv) try {
         snap.reap(true);
         if (op == 'Q') {
 #if defined(TACHYON_API) && defined(__x86_64__)
-            // Demand restore has one vCPU and no device or DMA readers.
+            // Demand restore has one vCPU and no asynchronous DMA readers.
             // This thread will never re-enter KVM. A save (including a
             // prepared save) has already joined the loader before reading.
             if (loader.demand) loader.discard();

@@ -197,10 +197,21 @@ void disk(const char* first, const char* second) {
         Block wrong(copy.mem(), first, false, true);
         image.reject(wrong); // Different capacity.
         Block restored(copy.mem(), second, false, true);
+        // Queue metadata can be restored while RAM is unavailable. Only
+        // the first descriptor walk should wait for the pager.
+        struct Barrier { Ring& ring; int calls = 0; } barrier{copy};
+        restored.before_first_dma([](void* opaque) {
+            auto& b = *static_cast<Barrier*>(opaque);
+            EXPECT(b.calls++ == 0 && b.ring.avail == b.ring.used + 1);
+            b.ring.request(0, 0);
+        }, &barrier);
         image.load(restored);
         EXPECT(restored.active() && restored.read(0x60) == 2 && restored.read(0xfc) == 1);
         restored.write(0x64, 2);
-        copy.request(0, 0);
+        EXPECT(!barrier.calls);
+        copy.desc[0].addr = 0; // Replaced by the barrier before any read.
+        copy.complete(restored, 513);
+        EXPECT(barrier.calls == 1);
         copy.complete(restored, 513);
         EXPECT(!copy.data[1024]);
     }

@@ -14,11 +14,16 @@ function validId(id: string): string {
   return id;
 }
 
-export function privateDirectory(path: string) {
-  mkdirSync(path, { recursive: true, mode: 0o700 });
+export function checkPrivateDirectory(path: string) {
   const info = lstatSync(path);
   if (!info.isDirectory() || info.uid !== process.getuid!() || (info.mode & 0o077) !== 0)
     throw new Error("Sandbox storage must be a private directory owned by the current user");
+}
+
+function privateDirectory(path: string, createParents = true) {
+  try { mkdirSync(path, { recursive: createParents, mode: 0o700 }); }
+  catch (error) { if (code(error) !== "EEXIST") throw error; }
+  checkPrivateDirectory(path);
 }
 
 export function storageRoot(): string {
@@ -39,8 +44,8 @@ function code(error: unknown): string | undefined {
 
 // Publish a nonempty directory atomically. A competing rename cannot replace
 // it. Only remove a dead owner's unique marker, never a successor's marker.
-function lock(root: string, id: string): () => void {
-  privateDirectory(root);
+export function tryLock(root: string, id: string, createParents = true): (() => void) | undefined {
+  privateDirectory(root, createParents);
   const dest = join(root, "." + id + ".lock");
   const candidate = mkdtempSync(join(root, ".claim-"));
   const token = process.pid + "-" + randomUUID();
@@ -76,7 +81,7 @@ function lock(root: string, id: string): () => void {
         if (code(err) !== "ENOENT") throw err;
       }
     }
-    throw new Error("Sandbox is already running or in use");
+    return undefined;
   } finally {
     rmSync(candidate, { recursive: true, force: true });
   }
@@ -94,7 +99,8 @@ export class Store {
 
   acquire(): void {
     if (this.#unlock) throw new Error("Sandbox is already running or in use");
-    this.#unlock = lock(this.#root, this.id);
+    this.#unlock = tryLock(this.#root, this.id);
+    if (!this.#unlock) throw new Error("Sandbox is already running or in use");
   }
 
   release(): void {

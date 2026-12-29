@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Files, guestPath } from "./files.js";
 import { Store } from "./store.js";
@@ -55,6 +55,46 @@ function integer(name: string, value: number, min: number, max: number): number 
   return value;
 }
 
+function imageDirectory(root: string): string {
+  return join(root, "build", "sdk", process.arch === "arm64" ? "aarch64" : "x86_64");
+}
+
+// The image builder installs the checked Node filesystem under a content
+// address. Only that directory is trusted. Checkpoints can select a digest,
+// never a host path. A rebuild can publish a new digest without breaking VMs
+// that still use an earlier read-only image.
+function nodeImage(directory: string, digest: unknown) {
+  if (typeof digest !== "string" || digest.length !== 64 || !/^[a-f0-9]+$/.test(digest))
+    throw new Error("Invalid SDK Node image identifier");
+  const path = join(directory, "node-" + digest + ".ext4");
+  const file = lstatSync(path, { throwIfNoEntry: false });
+  if (!file?.isFile() || file.size !== 128 * 1024 ** 2 || (file.mode & 0o222))
+    throw new Error("Missing or unsafe read-only SDK Node image: " + digest);
+  return { path, digest };
+}
+
+function selectStockImage(config: LaunchOptions, options: SandboxOptions): void {
+  if (options.kernelPath || options.initrdPath || options.apiPath) return;
+  const directory = dirname(config.initrd);
+  const manifest = join(directory, "runtime.sha256");
+  const file = lstatSync(manifest, { throwIfNoEntry: false });
+  if (!file) return; // Existing builds contain only the self-contained cpio.
+  if (!file.isFile() || file.size !== 65) throw new Error("Invalid SDK runtime manifest");
+  const entry = readFileSync(manifest, "utf8");
+  if (!entry.endsWith("\n")) throw new Error("Invalid SDK runtime manifest");
+  config.runtime = nodeImage(directory, entry.slice(0, -1));
+  config.initrd = join(directory, "boot.cpio");
+  if (process.platform === "linux" && process.arch === "x64") {
+    const kernel = join(directory, "vmlinux");
+    const image = lstatSync(kernel, { throwIfNoEntry: false });
+    if (image) {
+      if (!image.isFile() || !image.size) throw new Error("Invalid SDK kernel");
+      config.kernel = kernel;
+      config.sdkKernel = true;
+    }
+  }
+}
+
 function launchOptions(options: SandboxOptions): LaunchOptions {
   if (!["auto", "template", "cold"].includes(options.bootMode ?? "auto"))
     throw new TypeError("Invalid bootMode");
@@ -66,8 +106,9 @@ function launchOptions(options: SandboxOptions): LaunchOptions {
   const root = resolve(options.rootDir ?? fileURLToPath(new URL("../../", import.meta.url)));
   return {
     api: resolve(options.apiPath ?? join(root, mac ? "build" : "build/linux", "tachyonvm-api")),
+    bundledApi: !options.apiPath,
     kernel: resolve(options.kernelPath ?? join(root, mac ? ".assets" : ".assets/linux/" + arch, "Image")),
-    initrd: resolve(options.initrdPath ?? join(root, "build/sdk", arch, "guest.cpio")),
+    initrd: resolve(options.initrdPath ?? join(imageDirectory(root), "guest.cpio")),
     vcpus: integer("vcpus", options.vcpus ?? 1, 1, 8),
     memoryMiB: integer("memoryMiB", options.memoryMiB ?? 512, 64, 512),
     bootTimeoutMs: integer("bootTimeoutMs", options.bootTimeoutMs ?? 30_000, 1, 300_000),
@@ -95,8 +136,10 @@ function checkpoint(directory: string, options: SandboxOptions) {
       (options.memoryMiB !== undefined && options.memoryMiB !== meta.memoryMiB)) {
     throw new Error("Snapshot CPU or RAM configuration does not match");
   }
+  const root = resolve(options.rootDir ?? fileURLToPath(new URL("../../", import.meta.url)));
   return {
     ...options, timeout: undefined, ...idleOptions(options, meta),
+    runtime: meta.nodeImage === undefined ? undefined : nodeImage(imageDirectory(root), meta.nodeImage),
     reseed: meta.reseed === true, binary: meta.binary === true,
     vcpus: meta.vcpus as number, memoryMiB: meta.memoryMiB as number,
   };
@@ -149,15 +192,8 @@ export class Sandbox {
   /** Prepare one clean boot checkpoint per host, build and VM size before serving requests. */
   static async prepare(options: SandboxOptions = {}): Promise<void> {
     const config = launchOptions(options);
-    const template = new BootTemplate(config);
-    if (template.ready()) return;
-    const vm = await Transport.start(config);
-    try {
-      await vm.pause();
-      await template.capture(vm);
-    } finally {
-      await vm.stop();
-    }
+    selectStockImage(config, options);
+    await new BootTemplate(config).prepare();
   }
 
   /** Restore the same sandbox, potentially from a later Node.js process. */
@@ -175,6 +211,7 @@ export class Sandbox {
     sandbox.#options.restore = dir;
     sandbox.#options.reseed = saved.reseed;
     sandbox.#options.binary = saved.binary;
+    sandbox.#options.runtime = saved.runtime;
     return sandbox.start();
   }
 
@@ -267,6 +304,7 @@ export class Sandbox {
       this.#bootSource = "snapshot";
       let prepare: BootTemplate | undefined;
       if (!resume && !this.#options.restore) {
+        selectStockImage(this.#options, overrides);
         const archive = await stat(this.#options.initrd);
         if (archive.size > this.#options.memoryMiB * 524288)
           throw new RangeError("Guest image exceeds half of memoryMiB. Increase guest RAM or use a smaller image.");
@@ -288,23 +326,20 @@ export class Sandbox {
       if (resume) {
         const dir = this.#store.current();
         const options = checkpoint(dir, overrides);
-        this.#options = { ...launchOptions(options), restore: dir, reseed: options.reseed, binary: options.binary };
+        this.#options = { ...launchOptions(options), restore: dir, reseed: options.reseed,
+          binary: options.binary, runtime: options.runtime };
         this.#idle = idleOptions(options);
       }
       const vm = await Transport.start(this.#options, child => { this.#vm = child; });
-      // Capture before this handle can execute any user work. Never cache a
-      // tenant's files, idle policy or a restored user checkpoint as a template.
-      if (prepare && vm.canReseed && !this.#abort) {
-        await vm.pause();
-        await prepare.capture(vm);
-        await vm.resume();
-      }
       if (this.#abort) {
         await vm.stop();
         throw new Error("Sandbox stopped during startup");
       }
       this.#timeoutError = undefined;
       this.#phase = "running";
+      // A separate clean guest builds the template. The caller can already
+      // run commands, pause or delete this VM without waiting for that save.
+      if (prepare && vm.canReseed) prepare.inBackground();
       void vm.closed.then(() => {
         if (this.#vm === vm && !this.#pending && !this.#abort) this.#disconnected();
       });

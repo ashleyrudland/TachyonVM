@@ -22,7 +22,11 @@ out=build/sdk/$arch
 mkdir -p "$out"
 tmp=$(mktemp -d "$out/stage.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-"$zig" cc --target="$arch-linux-musl" -O2 -s -static -Wall -Wextra -Werror sdk/guest/init.c -o "$tmp/init"
+compile_init() {
+    "$zig" cc --target="$arch-linux-musl" -O2 -s -static -Wall -Wextra -Werror sdk/guest/init.c "$@"
+}
+compile_init -o "$tmp/init"
+compile_init -DTACHYON_NODE_PMEM -o "$tmp/init-pmem"
 
 # A fresh shell runs for each command. Use Bookworm's static build to avoid
 # loading and relocating shared libraries on every exec. Pin the package to
@@ -44,12 +48,13 @@ if [ ! -f "$deb" ] || ! verify_bash "$deb"; then
     mv "$tmp/bash.deb" "$deb"
 fi
 
-# Debian Bookworm Node 22 multi-platform index. Both extraction steps run
-# offline, read-only and without capabilities. No package scripts are run.
+# Debian Bookworm Node 22 multi-platform index. All steps run offline and
+# without capabilities. Temporary files never touch a mounted host directory.
 image=node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 extract_runtime() {
     docker run --rm --platform "$platform" --network none --read-only --cap-drop ALL \
         --security-opt no-new-privileges --user 65534:65534 --entrypoint /bin/bash -i \
+        --tmpfs /tmp:rw,nosuid,nodev,noexec,size=260m,mode=1777 \
         "$image" -eo pipefail "$@"
 }
 extract_runtime -c 'dpkg-deb --fsys-tarfile - | tar -xOf - ./bin/bash-static' < "$deb" > "$tmp/bash"
@@ -69,6 +74,40 @@ libraries=$(ldd "$@" | awk '$2 == "=>" && index($3, "/") == 1 {print substr($3, 
 tar --dereference --hard-dereference -cf - "$@" $libraries
 SCRIPT
 
-python3 -I sdk/guest/image.py "$arch" "$tmp/runtime.tar" "$tmp/init" "$tmp/bash" "$tmp/guest.cpio"
-mv "$tmp/guest.cpio" "$out/guest.cpio"
-echo "Built $out/guest.cpio"
+# Put just Node in a fixed-size, journal-free filesystem without mounting
+# it. Pin all filesystem metadata so repeating a build reuses the same file.
+extract_runtime -s > "$tmp/node.ext4" <<'SCRIPT'
+cd /tmp
+export E2FSPROGS_FAKE_TIME=1700000000
+uuid=47978327-1509-42c3-8950-692827fbba6d
+truncate -s 128M runtime
+mke2fs -q -F -t ext4 -b 4096 -N 128 -m 0 -U "$uuid" -L TachyonNode -O ^has_journal \
+    -E "hash_seed=$uuid,lazy_itable_init=0,nodiscard" runtime >&2
+
+# Reserve the free blocks below 2 MiB in this fixed filesystem layout.
+# debugfs normally creates holes for zero pages, so allocate one fully
+# populated extent first, then overwrite it with the unmodified Node ELF.
+size=$(stat -c %s /usr/local/bin/node)
+count=$(((size + 4095) / 4096))
+test "$count" -ge 1 && test "$count" -le 32256
+touch padding
+head -c "$size" /dev/zero | LC_ALL=C tr '\000' B >placeholder
+debugfs -w -f - runtime >&2 <<'COMMANDS'
+write padding /pad
+fallocate /pad 0 478
+write placeholder /node
+set_inode_field /node mode 0100555
+rm /pad
+COMMANDS
+layout=$(debugfs -R 'stat /node' runtime | tail -1)
+test "$layout" = "(0-$((count - 1))):512-$((511 + count))"
+dd if=/usr/local/bin/node of=runtime bs=2M seek=1 conv=notrunc status=none
+e2fsck -f -n runtime >&2
+expected=$(sha256sum < /usr/local/bin/node)
+actual=$(debugfs -R 'cat /node' runtime | sha256sum)
+test "$actual" = "$expected"
+cat runtime
+SCRIPT
+
+python3 -I sdk/guest/image.py "$arch" "$tmp" "$out"
+echo "Built $out/guest.cpio, $out/boot.cpio and $out/runtime.sha256"

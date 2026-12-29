@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Pack the SDK's isolated Linux root filesystem as a deterministic newc archive."""
+"""Pack self-contained and demand-loaded SDK guests and publish their runtime."""
 import argparse
+import hashlib
+import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
@@ -14,7 +16,7 @@ def check_elf(data, machine, name):
         raise ValueError(f"Wrong Linux guest architecture or format for {name}")
 
 
-def build(arch, source, init, bash, output):
+def build(arch, source, init, bash, output, *, external_node=False):
     machine, loader = TARGETS[arch]
     check_elf(init, machine, "init")
     check_elf(bash, machine, "bash-static")
@@ -44,6 +46,8 @@ def build(arch, source, init, bash, output):
         output.write(b"\0" * (-output.tell() % 4))
 
     dirs = {"dev", "proc", "sys", "etc", "tmp"}
+    if external_node:
+        dirs.add("runtime")
     for name in files:
         dirs.update(str(p) for p in PurePosixPath(name).parents if str(p) != ".")
     for name in sorted(dirs):
@@ -60,6 +64,10 @@ def build(arch, source, init, bash, output):
     put("etc/group", stat.S_IFREG | 0o444, b"root:x:0:\nnogroup:x:65534:\n")
     put("usr/bin/bash", stat.S_IFREG | 0o555, bash)
     for name, member in sorted(files.items()):
+        if external_node and name == "usr/bin/node":
+            # PID 1 bind-mounts just the read-only executable here.
+            put(name, stat.S_IFREG | 0o555)
+            continue
         with source.extractfile(member) as stream:
             body = stream.read()
         check_elf(body, machine, name)
@@ -70,11 +78,55 @@ def build(arch, source, init, bash, output):
     output.write(b"\0" * (-output.tell() % 512))
 
 
+def digest(path, copy_to=None):
+    sha = hashlib.sha256()
+    with path.open("rb") as data:
+        for part in iter(lambda: data.read(2 * 1024 * 1024), b""):
+            sha.update(part)
+            if copy_to is not None:
+                copy_to.write(part)
+    return sha.hexdigest()
+
+
+def stage_medium(stage):
+    # Container stdout arrives in small fragments. Issue aligned 2 MiB
+    # writes so supporting Linux filesystems can cache the image in large
+    # folios, matching the executable's extent in the guest filesystem.
+    source = stage / "node.ext4"
+    if source.stat().st_size != 128 * 1024 * 1024:
+        raise ValueError("Invalid Node filesystem size")
+    medium = stage / "aligned.ext4"
+    with medium.open("xb") as output:
+        sha = digest(source, output)
+    medium.chmod(0o444)
+    return medium, sha
+
+
+def publish(arch, stage, output):
+    bash = (stage / "bash").read_bytes()
+    for archive, init, external in (("guest.cpio", "init", False), ("boot.cpio", "init-pmem", True)):
+        with tarfile.open(stage / "runtime.tar", "r:") as source, (stage / archive).open("xb") as out:
+            build(arch, source, (stage / init).read_bytes(), bash, out, external_node=external)
+
+    # A resumed VM can still reference an older filesystem. Never replace
+    # a backing inode, even when a second build publishes the same content.
+    medium, sha = stage_medium(stage)
+    dest = output / f"node-{sha}.ext4"
+    try:
+        os.link(medium, dest)
+    except FileExistsError:
+        mode = dest.lstat().st_mode
+        if not stat.S_ISREG(mode) or stat.S_IMODE(mode) != 0o444 or digest(dest) != sha:
+            raise ValueError(f"Damaged SDK runtime at {dest}") from None
+    (stage / "runtime.sha256").write_text(sha + "\n", encoding="ascii")
+    for name in ("guest.cpio", "boot.cpio", "runtime.sha256"):
+        (stage / name).replace(output / name)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("arch", choices=TARGETS)
-    for name in ("runtime", "init", "bash", "output"):
-        parser.add_argument(name, type=Path)
+    parser.add_argument("stage", type=Path)
+    parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    with tarfile.open(args.runtime, "r:") as source, args.output.open("xb") as output:
-        build(args.arch, source, args.init.read_bytes(), args.bash.read_bytes(), output)
+    publish(args.arch, args.stage, args.output)

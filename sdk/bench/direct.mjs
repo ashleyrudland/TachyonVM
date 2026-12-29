@@ -18,9 +18,9 @@ const { values } = parseArgs({ options: {
 const rounds = Number(values.rounds), warmups = Number(values.warmups), bytes = Number(values.bytes);
 const modes = values.modes.split(',');
 if (![rounds, warmups, bytes].every(Number.isSafeInteger) || rounds < 1 || warmups < 0 || bytes < 1 ||
-    bytes > 5_000_000 || !['full','exec'].includes(values.suite) || !values.sdk?.length ||
+    bytes > 5_000_000 || !['full','exec','node'].includes(values.suite) || !values.sdk?.length ||
     !['auto', 'cold', 'template', 'cold,template'].includes(values.modes)) {
-  throw Error('Usage: node direct.mjs --sdk NAME=CHECKOUT [--sdk NAME=CHECKOUT ...] [--rounds 30] [--warmups 0] [--modes auto|cold|template|cold,template] [--suite full|exec] [--bytes 512]');
+  throw Error('Usage: node direct.mjs --sdk NAME=CHECKOUT [--sdk NAME=CHECKOUT ...] [--rounds 30] [--warmups 0] [--modes auto|cold|template|cold,template] [--suite full|exec|node] [--bytes 512]');
 }
 const payload = randomBytes(bytes);
 const script = "console.log(6 * 7)\n";
@@ -52,10 +52,17 @@ async function trial({ Sandbox, options }, bootMode) {
   const begin = performance.now();
   const vm = await timed('start', () => Sandbox.start({ ...options, bootMode }));
   try {
+    if (vm.bootSource !== (bootMode === 'auto' ? 'cold' : bootMode)) throw Error('Unexpected boot source');
+    if (values.suite === 'node') {
+      // No preceding shell command or guest probe warms up the runtime.
+      const result = await timed('node', () => vm.run("node -p '6*7'"));
+      times.startToNode = performance.now() - begin;
+      check(result, '42\n');
+      return times;
+    }
     const first = await timed('first', () => vm.run('echo hi'));
     times.startToFirst = performance.now() - begin;
     check(first, 'hi\n');
-    if (vm.bootSource !== (bootMode === 'auto' ? 'cold' : bootMode)) throw Error('Unexpected boot source');
     check(await timed('repeat', () => vm.run('echo hi')), 'hi\n');
     check(await timed('shell', () => vm.run('x=6; y=7; printf \'%s\\n\' "$((x * y))"')), '42\n');
     check(await timed('external', () => vm.run('uname -s')), 'Linux\n');
@@ -114,8 +121,7 @@ try {
   for (let i = -warmups; i < rounds; ++i) {
     const k = i % order.length;
     for (const { client, mode, label } of [...order.slice(k), ...order.slice(0, k)]) {
-      // A true first-use sample includes creating the reusable template.
-      // Isolate each trial without deleting a real worker's cached files.
+      // Each automatic start sees an empty, isolated template store.
       const fresh = mode === 'auto' ? await mkdtemp(join(home, 'empty-')) : undefined;
       process.env.TACHYONVM_HOME = fresh ?? client.home;
       console.error('round', (i + 1) + '/' + rounds, label);
@@ -123,7 +129,12 @@ try {
         const times = await trial(client, mode);
         results[label][i < 0 ? 'warmups' : 'samples'].push(times);
       } finally {
-        if (fresh) await rm(fresh, {recursive:true, force:true});
+        if (fresh) {
+          // Join background preparation outside all user-facing timings.
+          // Older builds have already saved the template during start().
+          try { await client.Sandbox.prepare(client.options); }
+          finally { await rm(fresh, {recursive:true, force:true}); }
+        }
       }
     }
   }

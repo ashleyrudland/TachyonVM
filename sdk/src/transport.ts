@@ -3,7 +3,8 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { Agent, request, type IncomingMessage } from "node:http";
+import { Agent, request } from "node:http";
+import { connect, type Socket } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { encodeRequest, decodeReply } from "./protocol.js";
@@ -12,7 +13,13 @@ import { saveTogether } from "./store.js";
 export type LaunchOptions = {
   api: string;
   kernel: string;
+  /** Stock x86 kernel with MP tables and command-line virtio-mmio discovery. */
+  sdkKernel?: boolean;
+  /** The bundled server has a fixed acknowledgement for PATCH /vm. */
+  bundledApi?: boolean;
   initrd: string;
+  /** Immutable Node image paired with the small stock initramfs. */
+  runtime?: { path: string; digest: string };
   vcpus: number;
   memoryMiB: number;
   bootTimeoutMs: number;
@@ -25,6 +32,14 @@ type Message = Record<string, unknown>;
 const MAX_REPLY = 1024 * 1024;
 const MAX_REQUEST = 4096;
 const CONTROL_TIMEOUT = 30_000;
+
+function stateRequest(state: "Paused" | "Resumed"): Buffer {
+  const body = JSON.stringify({ state });
+  return Buffer.from("PATCH /vm HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n" +
+    "Content-Length: " + body.length + "\r\n\r\n" + body);
+}
+const stateRequests = { Paused: stateRequest("Paused"), Resumed: stateRequest("Resumed") };
+const stateAck = "HTTP/1.1 204 No Content\r\n\r\n";
 
 // No guest-supplied terminal control characters in exception messages.
 function printable(text: string): string {
@@ -58,10 +73,19 @@ function validate(config: Message, options: LaunchOptions): void {
       machine.mem_size_mib !== options.memoryMiB) {
     throw new Error("VM CPU or RAM configuration does not match the requested sandbox");
   }
-  for (const key of ["drives", "pmem", "network-interfaces", "device-passthrough"]) {
+  for (const key of ["drives", "network-interfaces", "device-passthrough"]) {
     if (!Array.isArray(config[key]) || config[key].length !== 0) {
       throw new Error("Expected an empty " + key + " array");
     }
+  }
+  const media = config.pmem;
+  if (!Array.isArray(media) || media.length !== (options.runtime ? 1 : 0))
+    throw new Error("Unexpected pmem configuration");
+  if (options.runtime) {
+    const device = media[0];
+    if (!object(device) || device.id !== "sdknode" || device.read_only !== true ||
+        device.root_device !== false || device.path_on_host !== options.runtime.path)
+      throw new Error("Expected the read-only SDK Node image");
   }
   for (const key of ["vsock", "mmds-config", "balloon", "memory-hotplug", "entropy"]) {
     if (config[key] !== null) throw new Error("Unexpected guest device or metadata: " + key);
@@ -155,6 +179,9 @@ export class Transport {
   readonly pid: number;
   canReseed = false;
   private binary = false;
+  private runtimeDigest?: string;
+  private bundledApi = false;
+  private stateSocket?: Socket;
   private readonly agent = new Agent({ keepAlive: true, maxSockets: 1, timeout: 10_000 });
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly socket: string;
@@ -171,7 +198,12 @@ export class Transport {
     this.serial = frames(child.stdout, () => this.binary);
     track(this, dir);
     this.exited = new Promise<void>((done) => {
-      child.once("exit", () => { this.agent.destroy(); cleanup(pid, dir); done(); });
+      child.once("exit", () => {
+        this.stateSocket?.destroy();
+        this.agent.destroy();
+        cleanup(pid, dir);
+        done();
+      });
     });
     const fail = () => { void this.stop(); };
     child.on("error", fail);
@@ -222,21 +254,28 @@ export class Transport {
     let status: number | undefined;
     let data: Message;
     try {
-      const res = await new Promise<IncomingMessage>((resolve, reject) => {
-        // A timeout can still destroy the request after headers arrive.
+      // Pause, resume and configuration return empty 204s. Drain the
+      // response in the HTTP callback without an async iterator per call.
+      let chunks: Buffer[] | undefined;
+      let length = 0;
+      await new Promise<void>((resolve, reject) => {
         req.on("error", reject);
-        req.once("response", resolve);
+        req.once("response", res => {
+          status = res.statusCode;
+          res.on("error", reject);
+          res.on("data", (chunk: Buffer) => {
+            length += chunk.length;
+            if (length > MAX_REPLY) return res.destroy(new Error("Oversized TachyonVM API response"));
+            (chunks ??= []).push(chunk);
+          });
+          res.once("end", () => {
+            if (res.complete) resolve();
+            else reject(new Error("Incomplete TachyonVM API response"));
+          });
+        });
         req.end(payload);
       });
-      status = res.statusCode;
-      const chunks: Buffer[] = [];
-      let length = 0;
-      for await (const chunk of res) {
-        length += chunk.length;
-        if (length > MAX_REPLY) throw new Error("Oversized TachyonVM API response");
-        chunks.push(chunk);
-      }
-      data = length ? parse(Buffer.concat(chunks)) : {};
+      data = chunks ? parse(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, length)) : {};
     } catch (error) {
       req.destroy();
       // If a mutation lost its reply, we cannot safely infer the VM state.
@@ -253,6 +292,8 @@ export class Transport {
   }
 
   private async boot(opts: LaunchOptions): Promise<void> {
+    this.runtimeDigest = opts.runtime?.digest;
+    this.bundledApi = opts.bundledApi === true && opts.runtime !== undefined;
     while (true) {
       try {
         await this.http("GET", "/");
@@ -268,6 +309,7 @@ export class Transport {
       await this.http("PUT", "/snapshot/load", {
         snapshot_path: join(dir, "state"), resume_vm: false,
         mem_backend: { backend_type: "File", backend_path: join(dir, "memory") },
+        pmem_overrides: opts.runtime ? [{ id: "sdknode", path_on_host: opts.runtime.path }] : undefined,
       });
       validate(await this.http("GET", "/vm/config"), opts);
       // The VMM reads serial input only when running. Queue the handshake as
@@ -283,11 +325,21 @@ export class Transport {
       return;
     }
     await this.http("PUT", "/machine-config", { vcpu_count: opts.vcpus, mem_size_mib: opts.memoryMiB });
+    if (opts.runtime) {
+      await this.http("PUT", "/pmem/sdknode", {
+        id: "sdknode", path_on_host: opts.runtime.path, read_only: true, root_device: false,
+      });
+    }
     await this.http("PUT", "/boot-source", {
       kernel_image_path: resolve(opts.kernel), initrd_path: resolve(opts.initrd),
-      // The isolated SDK machine has neither PCI devices nor a keyboard.
-      boot_args: "console=ttyS0 quiet reboot=k panic=1 rootfstype=ramfs" +
-        (process.arch === "x64" ? " pci=off i8042.noaux i8042.nokbd" : ""),
+      // PID 1 uses ttyS0 directly. The SDK kernel needs no serial printk
+      // console and discovers CPUs and devices without ACPI.
+      boot_args: (opts.sdkKernel
+        ? "console=null loglevel=0 acpi=off io_delay=none random.trust_cpu=on" +
+          (opts.vcpus === 1 ? " noapic" : "")
+        : "console=ttyS0 quiet") +
+        " reboot=k panic=1 rootfstype=ramfs" +
+        (process.arch === "x64" && !opts.sdkKernel ? " pci=off i8042.noaux i8042.nokbd" : ""),
     });
     validate(await this.http("GET", "/vm/config"), opts);
     await this.http("PUT", "/actions", { action_type: "InstanceStart" });
@@ -297,6 +349,8 @@ export class Transport {
       const line = await this.nextLine();
       bytes += line.length;
       if (bytes > 65536) throw new Error("Excessive guest boot diagnostics");
+      if (line[0] === 33 && line.toString("utf8", 0, 6) === "!init ")
+        throw new Error("Guest init failed at " + printable(line.toString("utf8", 6, 166)));
       if (line[0] !== 33 || line[1] !== 123) continue;
       const greeting = parse(line.subarray(1));
       const binary = greeting.ready === "tachyon-sdk/2" && greeting.reseed === true;
@@ -345,13 +399,66 @@ export class Transport {
     }
   }
 
-  async pause(): Promise<void> {
-    await this.http("PATCH", "/vm", { state: "Paused" });
+  // Only the bundled monitor emits this exact, empty response. Keep a
+  // dedicated HTTP connection for serialized state changes. No command
+  // or file bytes enter it. Custom servers use the general HTTP client.
+  private async changeState(state: keyof typeof stateRequests): Promise<void> {
+    if (!this.bundledApi) {
+      await this.http("PATCH", "/vm", { state });
+      return;
+    }
+    if (!this.alive) throw new Error("TachyonVM is stopped");
+    let socket = this.stateSocket;
+    if (!socket || socket.destroyed || socket.readableEnded) {
+      const connection = connect(this.socket);
+      connection.on("error", () => connection.destroy());
+      connection.on("timeout", () => connection.destroy());
+      this.stateSocket = socket = connection;
+    }
+    const channel = socket;
+    let refusal: string | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let reply = "";
+        function closed() {
+          channel.off("data", receive);
+          reject(new Error("Lost PATCH /vm acknowledgement"));
+        }
+        function receive(chunk: Buffer) {
+          // A complete 4xx status line is an explicit refusal. Discard
+          // that connection and its error body, leaving the VM intact.
+          reply += chunk.toString("latin1", 0, 80 - reply.length);
+          if (reply !== stateAck) {
+            const end = reply.indexOf("\r\n");
+            if (end < 0 && reply.length < 80) return;
+            if (stateAck.startsWith(reply)) return;
+            if (end < 0 || !/^HTTP\/1\.1 4\d\d [ -~]+$/.test(reply.slice(0, end))) {
+              channel.destroy();
+              return;
+            }
+            refusal = reply.slice(9, end);
+          }
+          channel.off("data", receive);
+          channel.off("close", closed);
+          if (refusal) channel.destroy();
+          else channel.setTimeout(5000);
+          resolve();
+        }
+        channel.once("close", closed);
+        channel.on("data", receive);
+        channel.setTimeout(CONTROL_TIMEOUT);
+        channel.write(stateRequests[state]);
+      });
+    } catch (error) {
+      // Never replay a mutation after an ambiguous acknowledgement.
+      await this.stop();
+      throw error;
+    }
+    if (refusal) throw new Error("PATCH /vm (HTTP " + refusal + ")");
   }
 
-  async resume(): Promise<void> {
-    await this.http("PATCH", "/vm", { state: "Resumed" });
-  }
+  pause(): Promise<void> { return this.changeState("Paused"); }
+  resume(): Promise<void> { return this.changeState("Resumed"); }
 
   async save(directory: string, metadata: Message): Promise<void> {
     const dir = resolve(directory);
@@ -361,7 +468,9 @@ export class Transport {
         this.http("PUT", "/snapshot/create", {
           snapshot_type: "Full", mem_file_path: join(dir, "memory"), snapshot_path: join(dir, "state"),
         }),
-        writeFile(join(dir, "sdk.json"), JSON.stringify({ ...metadata, binary: this.binary }), { mode: 0o600, flag: "wx", flush: true }),
+        writeFile(join(dir, "sdk.json"), JSON.stringify({
+          ...metadata, binary: this.binary, nodeImage: this.runtimeDigest,
+        }), { mode: 0o600, flag: "wx", flush: true }),
       );
     } catch (error) {
       rmSync(dir, { recursive: true, force: true });

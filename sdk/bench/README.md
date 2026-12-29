@@ -12,13 +12,41 @@ df -T "$TMPDIR" "${BLOODBOX_DATA:-/var/lib/bloodbox}"
 python3 sdk/bench/compare.py --sdk current=. --bloodbox --rounds 30 > http.json
 node sdk/bench/direct.mjs --sdk current=. --rounds 30 > direct.json
 node sdk/bench/direct.mjs --sdk current=. --modes auto --suite exec --rounds 30 > first-use.json
+node sdk/bench/direct.mjs --sdk current=. --modes auto --suite node --rounds 50 > first-node.json
+python3 sdk/bench/first-start.py --sdk . --rounds 100 --limit-ms 100 > first-start.json
 ```
 
 Use `--port` if Bloodbox listens on a port other than 8080. Add `--sdk baseline=/path/to/another/built/checkout` to either command to compare revisions. Each checkout needs its own built SDK, guest image, kernel and VMM. The HTTP driver can also run without `--bloodbox`. Its optional `--journal fresh.jsonl` records each completed trial.
 
+Build each revision with `make sdk` and keep its [guest files](../README.md#run-the-examples) together for the whole run. Current stock x86-64 Linux guests boot `build/sdk/x86_64/vmlinux` with `boot.cpio` and read Node.js from the image selected by `runtime.sha256`. Durable resume needs the original read-only `node-<sha256>.ext4`. Earlier revisions used a general-purpose kernel with a self-contained `guest.cpio`. Record which layout each revision uses when comparing boot and Node.js latency.
+
+For a first-call check, `first-start.py` runs the direct driver in a new Node.js process with an empty store for every sample. It alternates forced cold boots and default starts. Both must report `bootSource === "cold"` and execute the shell checks. The timer starts immediately before `Sandbox.start()` and stops when that promise resolves. The report also includes the interval through the first verified command reply. Process launch, module imports and background template completion are outside the start timer. The host filesystem cache is left intact. Omit `--limit-ms` to record results without checking a threshold.
+
+## Reproduce the SDK startup comparison
+
+The [Linux SDK samples](../../results/linux/sdk-start.json) compare this build with [92b9161](https://github.com/ashleyrudland/TachyonVM/commit/92b91610317ba51a28d3bd6c965c76471ce0483b) on one x86-64 KVM host. Both ran as the same unprivileged user with one guest vCPU, 512 MiB of guest RAM and the same local filesystem. Build both checkouts first. Set `PREVIOUS` to the older checkout and run these commands from the current one.
+
+```sh
+python3 sdk/bench/first-start.py --sdk . --rounds 100 > first.json
+for mode in cold template auto; do
+  suite=full
+  if [ "$mode" = auto ]; then suite=exec; fi
+  node sdk/bench/direct.mjs --sdk previous="$PREVIOUS" --sdk current=. \
+    --modes "$mode" --suite "$suite" --rounds 60 > "$mode.json"
+done
+for mode in template cold; do
+  node sdk/bench/direct.mjs --sdk previous="$PREVIOUS" --sdk current=. \
+    --modes "$mode" --suite node --rounds 60 > "node-$mode.json"
+done
+```
+
+In `series.first`, each row is the first call in a new controller running the current SDK. The other series reuse the controller and alternate which revision runs first. Each row follows the corresponding `metrics` array. All samples are included, rounded to the nearest nanosecond. Calculate p95 per column with `statistics.quantiles(values, n=20, method="exclusive")[18]` in Python. Run `python3 -B linux/verify_results.py` to check the archived samples and the startup target offline.
+
+The host filesystem and its cache affect Node.js timings. The image builder writes the runtime in 2 MiB chunks so Linux can cache it in large pages where supported. Copying that image to a different filesystem or evicting those pages can change first-execution latency even when the file digest is identical.
+
 ## Reproduce the Bloodbox comparison
 
-The [README tables](../../README.md#bloodbox-comparison) compare the SDK with the Blood and Rust implementations at [Bloodbox cce03df](https://github.com/tonychang04/bloodbox/tree/cce03df3bc5455a9139b6724f4747fe2320fb193). Both used Firecracker 1.19.0. Run the following two commands for each implementation, switching both the server and the guest agent between implementations. Use separate output directories for the two runs. The original runs also rotated in the previous TachyonVM build at [d86a81d](https://github.com/ashleyrudland/TachyonVM/commit/d86a81d234938a87a65cb24685795c68fe47ec74).
+The [README tables](../../README.md#bloodbox-comparison) compare the SDK at [TachyonVM 92b9161](https://github.com/ashleyrudland/TachyonVM/commit/92b91610317ba51a28d3bd6c965c76471ce0483b) with the Blood and Rust implementations at [Bloodbox cce03df](https://github.com/tonychang04/bloodbox/tree/cce03df3bc5455a9139b6724f4747fe2320fb193). Both used Firecracker 1.19.0. Run the following two commands for each implementation, switching both the server and the guest agent between implementations. Use separate output directories for the two runs. The original runs also rotated in the previous TachyonVM build at [d86a81d](https://github.com/ashleyrudland/TachyonVM/commit/d86a81d234938a87a65cb24685795c68fe47ec74).
 
 ```sh
 python3 sdk/bench/compare.py --bloodbox --sdk baseline=/path/to/previous --sdk tachyon=. \
@@ -34,9 +62,10 @@ Run `python3 -B scripts/rankings.py` to verify the tables offline against the pu
 ## What the samples mean
 
 - Both drivers rotate the order of builds and boot modes each round. Defaults are one vCPU, 512 MiB of guest RAM, internet disabled and no discarded warmups. Use `--warmups N` to record warmups separately.
-- `cold` starts a fresh guest. Host file caches may still be warm. `template` starts from a clean, previously prepared snapshot. Preparation is measured separately. Use `--modes cold` or `--modes template` for a single mode.
-- The direct driver's `--modes auto` uses a new empty sandbox store for each trial. This measures the default first start, including the cost of saving the reusable template. For a one-off job, `bootMode: "cold"` skips that save.
-- Each trial runs `echo hi` immediately after creation, repeats it, evaluates shell arithmetic and launches `uname`. The default suite also runs Node.js, verifies a binary file round trip in `/tmp` and checks durable pause and resume. Use `--suite exec` for the shorter sequence or `--bytes 1000000` to change the default 512-byte file size. The drivers delete the sandboxes and snapshots they create.
+- `cold` boots Linux directly without loading or creating a template. Host file caches may still be warm. `template` starts from a clean, previously prepared snapshot. Preparation is measured separately. Use `--modes cold` or `--modes template` for a single mode.
+- The direct driver's `--modes auto` measures the first default start in an empty store. On current builds, the SDK returns when the fresh guest is ready and saves the template from a separate clean VM in the background. The driver waits for preparation after the timed operations, before deleting that store. Background work can overlap those operations. Older builds that saved a template before returning include that work in `start`.
+- The direct driver's `--suite node` runs `node -p '6*7'` as the first command and checks for `42`. It measures `start`, Node execution, the full interval from launch through the reply (`startToNode`) and deletion. Pair it with `--modes cold` to skip all template work.
+- The default and `--suite exec` trials run `echo hi` immediately after creation, repeat it, evaluate shell arithmetic and launch `uname`. The default suite also runs Node.js, verifies a binary file round trip in `/tmp` and checks durable pause and resume. Use `--bytes 1000000` to change the default 512-byte file size. The drivers delete the sandboxes and snapshots they create.
 - `compare.py` uses the same Python client and a fresh authenticated loopback HTTP connection for every request. It measures through receipt and parsing of the reply. `adapter.mjs` is a local benchmark wrapper around the SDK. Bloodbox uses its own HTTP server, guest image, shell and storage path. These results compare complete local stacks. They do not isolate hypervisor performance or predict hosted service latency.
 - `direct.mjs` measures SDK calls through promise resolution and adds guest file copy and in-memory pause and resume. Compare these samples only with other direct SDK runs.
 - JSON includes raw samples, the median, Bloodbox’s exclusive percentile calculation (`p95`) and nearest rank (`p95Rank`). `first` covers the first command alone. `startToFirst` measures the complete interval from start through that command’s reply in each trial. Compare like percentiles and boot modes, and record build revisions and guest versions alongside each run.

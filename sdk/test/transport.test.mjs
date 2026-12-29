@@ -11,7 +11,7 @@ import { GuestError, Transport } from "../dist/transport.js";
 
 // A Unix socket and two pipes exercise the actual transport without a hypervisor.
 // Use a short shebang path even when Node was installed under a path with spaces.
-function fixture(t, mode = "") {
+function fixture(t, mode = "", reportedPmem = undefined) {
   const dir = mkdtempSync("/tmp/tachyon-test-");
   const active = [];
   t.after(async () => {
@@ -25,6 +25,7 @@ import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
 const mode = ${JSON.stringify(mode)};
+const reportedPmem = ${JSON.stringify(reportedPmem)};
 const binary = mode.startsWith("binary");
 const socket = process.argv[3];
 const config = {
@@ -35,10 +36,19 @@ const config = {
 writeFileSync(new URL("process", import.meta.url), JSON.stringify({ socket, pid: process.pid }));
 function send(frame) { process.stdout.write("!" + JSON.stringify(frame) + "\\n"); }
 createServer((req, res) => {
-  req.resume();
+  const chunks = [];
+  req.on("data", chunk => chunks.push(chunk));
   req.on("end", () => {
+    if (req.url === "/pmem/sdknode" || req.url === "/snapshot/load") {
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      writeFileSync(new URL("setup", import.meta.url), JSON.stringify({ method: req.method, url: req.url, body }));
+      if (req.url === "/pmem/sdknode") config.pmem = [body];
+    }
+    if (req.url === "/vm/config" && reportedPmem !== undefined) config.pmem = reportedPmem;
+    if (req.url === "/actions" || req.url === "/vm") writeFileSync(new URL("ran", import.meta.url), "");
     if (req.url === "/actions" && mode !== "silent") {
       process.stdout.write("booting\\n!linux\\n");
+      if (mode === "mount-failed") process.stdout.write("!init runtime mount (19)\\x1b\\n");
       if (binary) send({ ready: "tachyon-sdk/2", uid: 65534, arch: process.arch, reseed: true });
       else send({ ready: "tachyon-sdk/1", uid: mode === "root" ? 0 : 65534, arch: process.arch, node: process.version });
     }
@@ -46,6 +56,18 @@ createServer((req, res) => {
       res.writeHead(200, { "Content-Length": 42 });
       res.write("{");
       return setTimeout(() => res.destroy(), 5);
+    }
+    if (req.url === "/vm" && mode === "oversized-http") {
+      res.writeHead(400);
+      return res.end(Buffer.alloc(1024 * 1024 + 1, 32));
+    }
+    if (req.url === "/vm" && mode.startsWith("stock-")) {
+      const state = JSON.parse(Buffer.concat(chunks)).state;
+      if (req.method !== "PATCH" || !["Paused", "Resumed"].includes(state)) return req.socket.destroy();
+      if (mode === "stock-extra") return req.socket.end("HTTP/1.1 204 No Content\\r\\n\\r\\nextra");
+      req.socket.write("HTTP/1.1 204 No ");
+      if (mode === "stock-short") return req.socket.end();
+      return setTimeout(() => req.socket.write("Content\\r\\n\\r\\n"), 5);
     }
     if (req.url === "/vm" && mode === "denied") {
       res.writeHead(400);
@@ -82,6 +104,8 @@ if (binary) {
   const options = { api, kernel: "/kernel", initrd: "/initrd", vcpus: 1, memoryMiB: 512, bootTimeoutMs: 5000 };
   return {
     options,
+    setup: () => JSON.parse(readFileSync(join(dir, "setup"), "utf8")),
+    ran: () => existsSync(join(dir, "ran")),
     spawned: () => existsSync(join(dir, "process")),
     async start(overrides) {
       const vm = await Transport.start({ ...options, ...overrides });
@@ -97,6 +121,44 @@ if (binary) {
 }
 
 describe("local VM transport", { skip: process.platform === "win32" }, () => {
+  const digest = "a".repeat(64);
+  const runtime = { digest, path: "/sdk/node-" + digest + ".ext4" };
+  const medium = { id: "sdknode", path_on_host: runtime.path, read_only: true, root_device: false };
+
+  test("attaches only the read-only Node image and overrides its path before resuming", async t => {
+    const boot = fixture(t, "binary");
+    const vm = await boot.start({ runtime });
+    assert.deepEqual(boot.setup(), { method: "PUT", url: "/pmem/sdknode", body: medium });
+    assert.equal(await vm.rpc({ op: "ping" }, 3000), "pong");
+    const restore = fixture(t, "binary", [medium]);
+    const clone = await restore.start({ runtime, restore: "/snapshot", binary: true, reseed: true });
+    const setup = restore.setup();
+    assert.equal(setup.method, "PUT");
+    assert.equal(setup.url, "/snapshot/load");
+    assert.equal(setup.body.resume_vm, false);
+    assert.deepEqual(setup.body.pmem_overrides, [{ id: medium.id, path_on_host: runtime.path }]);
+    assert.equal(await clone.rpc({ op: "ping" }, 3000), "pong");
+  });
+
+  test("invalid or unexpected PMEM fails before guest execution on boot and restore", async t => {
+    for (const [reported, options] of [
+      [[medium], {}],
+      [[{ ...medium, path_on_host: "/other.ext4" }], { runtime }],
+      [[{ ...medium, read_only: false }], { runtime }],
+      [[{ ...medium, id: "other" }], { runtime, restore: "/snapshot" }],
+      [[{ ...medium, root_device: true }], { runtime, restore: "/snapshot" }],
+      [[medium, medium], { runtime, restore: "/snapshot" }],
+      [[null], { runtime, restore: "/snapshot" }],
+      [null, { runtime }],
+      [[], { runtime, restore: "/snapshot" }],
+    ]) {
+      const mock = fixture(t, "binary", reported);
+      await assert.rejects(mock.start(options), /pmem configuration|read-only SDK Node image/);
+      assert.equal(mock.ran(), false);
+      mock.checkCleanup();
+    }
+  });
+
   test("negotiates binary framing and restores it before requesting a fresh seed", async t => {
     const mock = fixture(t, "binary");
     const vm = await mock.start();
@@ -143,10 +205,34 @@ describe("local VM transport", { skip: process.platform === "win32" }, () => {
     const broken = await fixture(t, "broken").start();
     await assert.rejects(broken.pause());
     assert(!broken.alive);
+    const huge = await fixture(t, "oversized-http").start();
+    await assert.rejects(huge.pause(), /Oversized TachyonVM API response/);
+    assert(!huge.alive);
+  });
+
+  test("stock state changes accept fragmented acknowledgements and stop on ambiguous replies", async t => {
+    const options = { runtime, bundledApi: true };
+    const vm = await fixture(t, "stock-split").start(options);
+    await vm.pause();
+    await vm.resume();
+    const denied = await fixture(t, "denied").start(options);
+    await assert.rejects(denied.pause(), /HTTP 400/);
+    assert(denied.alive);
+    for (const mode of ["stock-short", "stock-extra"]) {
+      const broken = await fixture(t, mode).start(options);
+      await assert.rejects(broken.pause(), /Lost PATCH/);
+      assert(!broken.alive);
+    }
   });
 
   test("stops on a missing boot greeting", async t => {
     await assert.rejects(fixture(t, "silent").start({ bootTimeoutMs: 300 }), /startup timed out/);
+  });
+
+  test("reports a bounded guest init failure without terminal control codes", async t => {
+    const mock = fixture(t, "mount-failed");
+    await assert.rejects(mock.start(), { message: "Guest init failed at runtime mount (19)?" });
+    mock.checkCleanup();
   });
 
   test("stop interrupts an in-progress boot before the handshake deadline", { timeout: 6000 }, async t => {

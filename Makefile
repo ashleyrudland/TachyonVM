@@ -123,12 +123,22 @@ endif
 
 .PHONY: sdk sdk-image sdk-prepare sdk-demo sdk-test
 SDK_ARCH := $(shell uname -m | sed 's/^arm64$$/aarch64/')
-SDK_IMAGE := build/sdk/$(SDK_ARCH)/guest.cpio
+SDK_DIR := build/sdk/$(SDK_ARCH)
 
-$(SDK_IMAGE): sdk/guest/build.sh sdk/guest/init.c sdk/guest/agent.h sdk/guest/files.h sdk/guest/image.py | guest
-	sdk/guest/build.sh $(SDK_ARCH)
+# The SDK has its own x86 kernel. Keep the general-purpose KVM guest unchanged.
+ifeq ($(KVM_ARCH),x86_64)
+sdk-image: $(SDK_DIR)/vmlinux
+$(SDK_DIR)/vmlinux: sdk/guest/kernel.sh sdk/guest/kernel.config
+	sdk/guest/kernel.sh
+endif
 
-sdk-image: $(SDK_IMAGE)
+# One multi-output pattern rule also works with the GNU make shipped on macOS.
+build/sdk/%/guest.cpio build/sdk/%/boot.cpio build/sdk/%/runtime.sha256: \
+        sdk/guest/build.sh sdk/guest/init.c sdk/guest/agent.h sdk/guest/files.h sdk/guest/image.py | guest
+	sdk/guest/build.sh $*
+
+sdk-image: $(SDK_DIR)/guest.cpio $(SDK_DIR)/boot.cpio $(SDK_DIR)/runtime.sha256
+	@test -s "$(SDK_DIR)/node-$$(cat $(SDK_DIR)/runtime.sha256).ext4" || sdk/guest/build.sh $(SDK_ARCH)
 
 sdk/node_modules/.tachyon-deps: sdk/package.json sdk/package-lock.json
 	npm --prefix sdk ci --ignore-scripts --no-audit --no-fund

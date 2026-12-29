@@ -1,11 +1,14 @@
 import "./home.mjs";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { Sandbox } from "@tachyonvm/sdk";
 import { Files, guestPath } from "../dist/files.js";
+import { tryLock } from "../dist/store.js";
+import { BootTemplate } from "../dist/template.js";
+import { Transport } from "../dist/transport.js";
 
 async function tempDir(t) {
   const dir = await mkdtemp(join(tmpdir(), "tachyon-unit-"));
@@ -48,6 +51,32 @@ test("rejects an oversized initramfs and incompatible snapshot metadata", async 
   await assert.rejects(Sandbox.create({ initrdPath: archive, memoryMiB: 64 }), /half/);
   await writeFile(join(dir, "sdk.json"), '{"version":2}');
   await assert.rejects(Sandbox.restore(dir), /Incompatible/);
+});
+
+test("a checkpoint can only select a local read-only Node image by digest", async t => {
+  const rootDir = await tempDir(t);
+  const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
+  const images = join(rootDir, "build/sdk", arch);
+  await mkdir(images, { recursive: true });
+  const metadata = { version: 1, arch: process.arch, platform: process.platform, memoryMiB: 512, vcpus: 1 };
+  async function reject(nodeImage, message) {
+    await writeFile(join(rootDir, "sdk.json"), JSON.stringify({ ...metadata, nodeImage }));
+    await assert.rejects(Sandbox.restore(rootDir, { rootDir }), message);
+  }
+  for (const id of [null, 42, "../node.ext4", "a".repeat(63) + "\n", "g".repeat(64)])
+    await reject(id, /Invalid SDK Node image identifier/);
+  const digest = "a".repeat(64);
+  const path = join(images, "node-" + digest + ".ext4");
+  const invalid = /Missing or unsafe read-only SDK Node image/;
+  await reject(digest, invalid);
+  await writeFile(path, "", { mode: 0o444 });
+  await reject(digest, invalid);
+  await chmod(path, 0o600);
+  await truncate(path, 128 * 1024 ** 2);
+  await reject(digest, invalid);
+  await chmod(path, 0o444);
+  await symlink(path, join(images, "node-" + "b".repeat(64) + ".ext4"));
+  await reject("b".repeat(64), invalid);
 });
 
 test("accepts absolute guest paths only and rejects malformed read replies", async () => {
@@ -97,7 +126,6 @@ test("deleting an ID during startup cancels the pending boot", async () => {
 });
 
 test("a changed local build invalidates the template key and malformed modes fail early", async t => {
-  const { BootTemplate } = await import("../dist/template.js");
   const dir = await tempDir(t);
   const config = { api: join(dir, "tachyonvm-api"), kernel: join(dir, "Image"),
     initrd: join(dir, "guest.cpio"), vcpus: 1, memoryMiB: 512, bootTimeoutMs: 1000 };
@@ -110,6 +138,156 @@ test("a changed local build invalidates the template key and malformed modes fai
   await writeFile(config.kernel, "different kernel");
   assert.notEqual(new BootTemplate(config).path, original.path);
   await assert.rejects(Sandbox.start({ bootMode: "invalid" }), /bootMode/);
+});
+
+async function mockTemplateBuild(t, capture) {
+  const rootDir = await tempDir(t);
+  const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
+  const mac = process.platform === "darwin";
+  const files = [
+    join(rootDir, mac ? "build" : "build/linux", "tachyonvm-api"),
+    join(rootDir, mac ? ".assets" : ".assets/linux/" + arch, "Image"),
+    join(rootDir, "build/sdk", arch, "guest.cpio"),
+    join(rootDir, "build", "rv-store-api"),
+  ];
+  for (const file of [...files, files[0] + "-worker"]) {
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, "mock");
+  }
+  const guests = [];
+  t.mock.method(Transport, "start", async (opts, onSpawn) => {
+    const vm = {
+      launch: opts,
+      alive: true, canReseed: true, closed: new Promise(() => {}), paused: false,
+      async rpc(request) { assert.equal(this.paused, false); return request.command; },
+      async pause() { this.paused = true; },
+      async stop() { this.alive = false; },
+      async save(dir, metadata) {
+        assert.equal(opts.restore, undefined);
+        assert.equal(this.paused, true);
+        await mkdir(dir, { mode: 0o700 });
+        await writeFile(join(dir, "memory"), "memory", { mode: 0o600 });
+        await capture(this);
+        await writeFile(join(dir, "state"), "state", { mode: 0o600 });
+        await writeFile(join(dir, "sdk.json"), JSON.stringify(metadata), { mode: 0o600 });
+      },
+    };
+    guests.push(vm);
+    onSpawn?.(vm);
+    return vm;
+  });
+  const config = { api: files[0], kernel: files[1], initrd: files[2], vcpus: 1, memoryMiB: 512, bootTimeoutMs: 1000 };
+  return { options: { rootDir }, config, guests };
+}
+
+test("the x86 SDK kernel is paired only with its stock image", {
+  skip: process.platform !== "linux" || process.arch !== "x64",
+}, async t => {
+  const { options, config, guests } = await mockTemplateBuild(t, async () => {});
+  const dir = dirname(config.initrd);
+  const kernel = join(dir, "vmlinux");
+  const digest = "a".repeat(64);
+  const medium = join(dir, "node-" + digest + ".ext4");
+  await writeFile(medium, "");
+  await truncate(medium, 128 * 1024 ** 2);
+  await chmod(medium, 0o444);
+  await writeFile(join(dir, "runtime.sha256"), digest + "\n");
+  await writeFile(join(dir, "boot.cpio"), "mock");
+  async function boot(overrides = {}) {
+    const vm = await Sandbox.start({ ...options, bootMode: "cold", ...overrides });
+    await vm.delete();
+    return guests.at(-1).launch;
+  }
+  assert.equal((await boot()).kernel, config.kernel);
+  await writeFile(kernel, "mock");
+  const stock = await boot();
+  assert.equal(stock.kernel, kernel);
+  assert.equal(stock.sdkKernel, true);
+  assert.equal(stock.initrd, join(dir, "boot.cpio"));
+  assert.equal(stock.runtime.path, medium);
+  for (const overrides of [{ initrdPath: config.initrd }, { kernelPath: config.kernel }, { apiPath: config.api }]) {
+    const custom = await boot(overrides);
+    assert.equal(custom.kernel, config.kernel);
+    assert.equal(custom.initrd, config.initrd);
+    assert.equal(custom.runtime, undefined);
+    assert.equal(custom.sdkKernel, undefined);
+  }
+  await truncate(kernel, 0);
+  await assert.rejects(boot(), /Invalid SDK kernel/);
+});
+
+test("automatic starts share a separate builder without waiting for its save", { timeout: 5000 }, async t => {
+  const writing = Promise.withResolvers(), finish = Promise.withResolvers();
+  const { options, guests } = await mockTemplateBuild(t, async vm => {
+    writing.resolve(vm);
+    await finish.promise;
+  });
+  t.after(() => finish.resolve());
+  const active = await Promise.all([Sandbox.start(options), Sandbox.start(options)]);
+  t.after(() => Promise.all(active.map(vm => vm.delete())));
+  const builder = await writing.promise;
+  assert.equal(guests.length, 3);
+  assert.equal(guests.filter(vm => vm.paused).length, 1);
+  assert.equal(await active[0].run("foreground"), "foreground");
+  await active[1].delete();
+  assert.equal(builder.alive, true);
+  await assert.rejects(Sandbox.start({ ...options, bootMode: "template" }), /prepare/);
+  const preparing = Sandbox.prepare(options);
+  finish.resolve();
+  await preparing;
+  assert.equal(builder.alive, false);
+  assert.equal(guests.length, 3);
+  const next = await Sandbox.start(options);
+  t.after(() => next.delete());
+  assert.equal(next.bootSource, "template");
+});
+
+test("failed background saves release the builder and permit retry", { timeout: 5000 }, async t => {
+  let attempts = 0;
+  const { options, guests } = await mockTemplateBuild(t, async () => {
+    if (!attempts++) throw new Error("disk full");
+  });
+  const warning = t.mock.method(process, "emitWarning", () => {});
+  const vm = await Sandbox.start(options);
+  t.after(() => vm.delete());
+  await assert.rejects(Sandbox.prepare(options), /disk full/);
+  assert.equal(warning.mock.callCount(), 1);
+  assert.equal(guests[1].alive, false);
+  assert.equal(await vm.run("still running"), "still running");
+  await assert.rejects(Sandbox.start({ ...options, bootMode: "template" }), /prepare/);
+  await Promise.all([Sandbox.prepare(options), Sandbox.prepare(options)]);
+  assert.equal(attempts, 2);
+  assert.equal(guests[2].alive, false);
+  const files = await readdir(join(process.env.TACHYONVM_HOME, "templates"));
+  assert.deepEqual(files.filter(name => name.startsWith(".")), []);
+});
+
+test("template preparation respects another controller's lock", { timeout: 5000 }, async t => {
+  const { options, config, guests } = await mockTemplateBuild(t, async () => {});
+  const { path } = new BootTemplate(config);
+  const unlock = tryLock(dirname(path), basename(path));
+  assert.ok(unlock);
+  const preparing = Sandbox.prepare(options);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(guests.length, 0);
+  unlock();
+  await preparing;
+  assert.equal(guests.length, 1);
+  assert.equal(guests[0].alive, false);
+});
+
+test("queued preparation cannot recreate a discarded store", async t => {
+  const { config, guests } = await mockTemplateBuild(t, async () => {});
+  const original = process.env.TACHYONVM_HOME;
+  const home = await tempDir(t);
+  process.env.TACHYONVM_HOME = home;
+  const template = new BootTemplate(config);
+  process.env.TACHYONVM_HOME = original;
+  await rm(home, { recursive: true });
+  template.inBackground();
+  await assert.rejects(template.prepare(), { code: "ENOENT" });
+  assert.equal(guests.length, 0);
+  await assert.rejects(readdir(home), { code: "ENOENT" });
 });
 
 test("failed parallel checkpoint writes wait for their sibling before returning", async () => {

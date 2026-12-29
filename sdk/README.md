@@ -6,6 +6,8 @@ Boot a Linux VM on your machine, run Bash and Node.js, move files and save a run
 
 Use Apple silicon with [Hypervisor.framework](../README.md#run-on-apple-silicon) or a [Linux KVM host](../linux/README.md) on x86-64 or ARM64. On Linux, run `make kvm-check` to verify access to `/dev/kvm`. Install the host build tools, Python 3, Node.js 22+, npm, curl and Docker. Start Docker before the first build.
 
+On x86-64 Linux, install the kernel build dependencies too. On Debian or Ubuntu use `apt install build-essential bc bison flex libelf-dev libssl-dev xz-utils`. The first build compiles the [SDK kernel](guest/kernel.sh) from a checksum-pinned Linux source archive. Allow a few minutes and several GiB of temporary build space. Set `KERNEL_JOBS` to limit build parallelism.
+
 From the TachyonVM checkout, run any of these commands.
 
 ```sh
@@ -16,11 +18,23 @@ npm --prefix sdk run example:snapshot    # Restore a file's earlier contents in 
 make sdk-test                            # Run unit tests and real VM tests
 ```
 
-Run `make sdk` first if you skip the demo. The [image builder](guest/build.sh) downloads pinned tools, a Linux kernel, development dependencies, a Debian-based Node.js 22 image and Debian's static Bash package. It checks the package against a pinned SHA-256 digest and extracts it offline. The initramfs is about 130 MiB on ARM64 and 132 MiB on x86-64. Once built, the SDK runs offline without Docker or any npm runtime dependencies.
+Run `make sdk` first if you skip the demo. The build downloads pinned tools, a Linux kernel, development dependencies, a Debian-based Node.js 22 image and Debian's static Bash package. Once built, the SDK runs offline without Docker or any npm runtime dependencies.
+
+The SDK build writes the following files to `build/sdk/<arch>/`, where `<arch>` is `x86_64` or `aarch64`.
+
+| File | Purpose |
+| --- | --- |
+| `vmlinux` | On x86-64 Linux, the stock SDK uses a [kernel configured for its virtual hardware](guest/kernel.config). ARM64 and custom launches keep the general-purpose kernel unless you supply your own. |
+| `boot.cpio` | The default initramfs contains the native agent, Bash, utilities and libraries. It is about 13 MiB. |
+| `node-<sha256>.ext4` | The [image builder](guest/build.sh) places Node.js in one contiguous, 2 MiB-aligned extent. Linux can map the executable on demand from the read-only 128 MiB image. |
+| `runtime.sha256` | Identifies the Node image for new stock guests. |
+| `guest.cpio` | A self-contained initramfs for custom launches and compatibility with older builds. It includes Node.js. |
 
 ## Prepare a Linux worker
 
-For a one-off job on a new worker, use `await Sandbox.start({ bootMode: "cold" })` to skip saving a template. For repeated jobs, prepare the template before accepting requests. Otherwise the first default `Sandbox.start()` pays for both booting Linux and saving the template.
+On a new worker, `await Sandbox.start()` returns once the stock guest's first Bash process is ready to accept a command. A separate clean VM boots in the background and saves a reusable template. You can immediately use or delete the first sandbox. Its files and commands never enter the template.
+
+For a one-off job, use `await Sandbox.start({ bootMode: "cold" })` to skip both template lookup and preparation. For repeated jobs, `await Sandbox.prepare(options)` creates the template or waits for a matching build to finish. Use it before accepting requests if the first job must start from a template.
 
 Build the guest on a Linux KVM worker and run `make sdk-prepare` as the account that will start VMs. Keep `TACHYONVM_HOME` on private local storage. Docker supplies the binaries at build time. A running sandbox needs only the built assets, Node.js and access to the host hypervisor. Keep the controller on the worker. Its control socket is local to that machine.
 
@@ -45,9 +59,11 @@ Each start gets a new ID, a private copy of guest state and fresh kernel randomn
 
 | `bootMode` | Behavior |
 | --- | --- |
-| `"auto"` (default) | Use a matching template. On the first stock boot, save a pristine image before handing the VM to the caller. Custom executable or image paths use a fresh boot. |
-| `"template"` | Require a matching prepared template. A missing template fails the request. |
-| `"cold"` | Boot the kernel and initramfs directly, bypassing the template cache. |
+| `"auto"` (default) | Use a matching template if available. Otherwise boot fresh, including while another request is preparing it. A stock guest schedules background preparation on a cache miss. |
+| `"template"` | Require a matching prepared template. The request fails if preparation has not finished. |
+| `"cold"` | Boot Linux directly. Skip template lookup and creation. |
+
+Concurrent requests for the same template share one build. Each controller runs at most one automatic builder at a time. Budget for one additional VM of the requested size and its checkpoint. Normal Node.js exit waits for the builder to finish. A failed background build emits a warning and leaves the caller's VM running. Call `await Sandbox.prepare(options)` to retry and see any error.
 
 `vm.bootSource` reports `"template"`, `"cold"`, or `"snapshot"` for an explicit restore or resume. Only use trusted local images and checkpoints. Sandbox deletion leaves the shared, pristine boot template available.
 
@@ -118,6 +134,7 @@ try {
 | Call | Behavior |
 | --- | --- |
 | `await Sandbox.start(options)` | Boot and wait for the guest agent. `Sandbox.create(options)` and the exported `start(options)` do the same. |
+| `await Sandbox.prepare(options)` | Wait until a clean template is available for this configuration. |
 | `new Sandbox(options)` | Construct without booting. Call `await vm.start()` when ready. |
 | `vm.run(command, options)` | Run a fresh Bash shell in Linux. `vm.commands.run()` is equivalent. |
 | `vm.pause()`, `vm.resume()` | Save and release the VM, then restore it on the same handle. Commands and files reject while paused. |
@@ -129,7 +146,11 @@ try {
 | `vm.delete()`, `Sandbox.delete(id)` | Interrupt a local VM and permanently delete its managed state. Safe to call more than once. |
 | `vm.state`, `vm.pid` | Inspect the lifecycle state and local API process ID. |
 
-The default is 1 vCPU, 512 MiB of RAM and a 30-second startup deadline. Set `vcpus` (1–8), `memoryMiB` (64–512) and `bootTimeoutMs` (1–300000). Keep 512 MiB for the supplied image. The initramfs must fit into half of RAM and Linux still needs space to unpack and run it. Smaller configurations may need a smaller guest. Override `apiPath`, `kernelPath` and `initrdPath` only with trusted files that implement the same protocol.
+The default is 1 vCPU, 512 MiB of RAM and a 30-second startup deadline. Set `vcpus` (1–8), `memoryMiB` (64–512) and `bootTimeoutMs` (1–300000). Keep 512 MiB for the supplied image. The initramfs must fit into half of RAM and Linux still needs space to unpack and run it. Smaller configurations may need a smaller guest.
+
+`memoryMiB` limits guest RAM. When sizing the host, also allow for the monitor, the separate read-only Node mapping and any temporary template builder.
+
+Override `apiPath`, `kernelPath` or `initrdPath` only with trusted files that implement the same protocol. Any of these overrides disables automatic template use and the separate Node image. Use a self-contained initramfs for custom boots. The SDK defaults to `guest.cpio` for these launches and for older builds without `runtime.sha256`. Setting only `rootDir` still selects that checkout's stock images.
 
 ```ts
 const result = await vm.run('printf "%s" "$MESSAGE"', {
@@ -171,7 +192,9 @@ Downloads create a new private host file and fail if it exists. Uploads read a r
 
 See the [snapshot example](examples/snapshot.ts) for automatic cleanup. Use a new directory below an existing host directory. A snapshot includes RAM, guest files, process state and SDK metadata. Treat it as sensitive, keep it outside source control and restore only trusted checkpoints on the same platform, architecture and TachyonVM build. Keep the checkpoint available while using the restored VM. Deleting a sandbox leaves separately exported checkpoints on disk. Remove those exports yourself when finished.
 
-The stock guest agent and commands run as UID/GID 65534 with no new privileges, a syscall filter, read-only procfs and a 32 MiB temporary filesystem at `/tmp`. It has no virtual NIC, vsock, mounted host folder, attached disk or metadata service. A separate, syscall-restricted helper inside the VM reseeds the Linux kernel on restore. It adds no host privileges. A restored program may still retain its own userspace random state. The guest agent and shell share one trust boundary. This is a development tool for trusted workloads. It has no production jailer or independent isolation audit. See the [VM trust model](../scripts/firecracker.md#isolation-and-trust).
+**Keep the original Node image with your build.** Stock templates, durable pauses and exported snapshots record the image digest in `sdk.json` as `nodeImage`. The checkpoint does not copy the image. Resume and restore need the matching read-only `build/sdk/<arch>/node-<sha256>.ext4` under the selected `rootDir`. Keep older images as long as any saved VM uses them, even if a rebuild changes `runtime.sha256`. Back them up before cleaning the build directory.
+
+The stock guest agent and commands run as UID/GID 65534 with no new privileges, a syscall filter, read-only procfs and a 32 MiB temporary filesystem at `/tmp`. The guest has no virtual NIC, vsock, mounted host folder, writable disk or metadata service. Guest init mounts the read-only Node image through virtio-pmem and exposes only `/usr/bin/node` to commands. A separate, syscall-restricted helper inside the VM reseeds the Linux kernel on restore. It adds no host privileges. A restored program may still retain its own userspace random state. The guest agent and shell share one trust boundary. This is a development tool for trusted workloads. It has no production jailer or independent isolation audit. See the [VM trust model](../scripts/firecracker.md#isolation-and-trust).
 
 The [guest agent](guest/agent.h) and [SDK](src/protocol.ts) exchange bounded binary messages. The SDK also accepts the original JSON protocol for older guest images. On x86 KVM the agent can transfer batches through an emulated console port. Guest init grants access inside the VM and the agent revokes it in each child before executing Bash. This requires no host I/O privileges. Other guests use the serial port.
 

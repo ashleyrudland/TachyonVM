@@ -21,13 +21,16 @@ public:
     static constexpr uint64_t Base = 0x40004000;
     static unsigned irq(unsigned slot);
     static unsigned count();
+    static bool only_readonly_pmem();
+    void before_first_dma(void (*fn)(void*), void* context);
     static uint64_t memory_size();
     static std::string boot_args(const char* args);
     bool access(uint64_t address, void* data, unsigned len, bool write);
     std::string control(const std::string& request);
     bool needs_poll() const;
     void poll();
-    // Park every vCPU and finish any RAM decode before entering either hook.
+    // Park every vCPU and finish any RAM decode before saving. On restore
+    // only read-only pmem with a DMA barrier can overlap RAM decoding.
     // The API owns the private, inherited TACHYON_DEVICE_STATE_FD file.
     void save();
     void restore();

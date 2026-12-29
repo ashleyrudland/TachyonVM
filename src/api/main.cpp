@@ -199,6 +199,12 @@ void serve(Instance& vm, Listener& server) {
                 auto accepted = vm.worker->serial_batch(pending);
                 if (!accepted) break;
                 pending.erase(0,accepted);
+#ifdef __APPLE__
+                // HVF interrupts the vCPU on each batch. Let Linux drain
+                // the 16-byte UART before another kick, or a short suffix
+                // can stall until the next millisecond poll timeout.
+                if (!pending.empty()) usleep(100);
+#endif
                 continue;
             }
             if (!vm.worker->command(string("T")+pending.front())) break;

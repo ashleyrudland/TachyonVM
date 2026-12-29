@@ -63,7 +63,7 @@ class Store {
     int tx{}, rx{};
 public:
     Shared* shm;
-    explicit Store(const char* file) {
+    explicit Store(const char* file, bool defer_ready = false) {
 #ifdef TACHYON_API
         auto path = store_executable();
         char* exe = path.data();
@@ -108,7 +108,7 @@ public:
 #endif
         tx = in[1];
         rx = out[0];
-        finish();
+        if (!defer_ready) finish();
     }
     Store(const Store&) = delete;
     ~Store() {
@@ -294,22 +294,38 @@ class Monitor {
                 "expected boot with a kernel or restore without one");
         paused = initial == 'H';
 #endif
-        if (!image) { store.start('L'); store.finish(); }
+        if (!image) store.start('L');
+#ifndef TACHYON_API
+        if (!image) store.finish();
+#endif
         Machine vm(store.shm->ram);
         machine = &vm;
 #ifdef TACHYON_API
         ApiDevices devices(vm, store.shm->ram);
         vm.devices = &devices;
+        // The command pipe can queue L as the store process starts. Overlap
+        // that startup and header validation with HVF setup. Do not touch
+        // CPU state or run any guest code until both replies have arrived.
+        store.finish();
+        if (!image) store.finish();
         vm.serial_out = [](char ch) { send_byte(1, ch); };
         poll_devices = devices.needs_poll();
 #endif
         start(vm, image, args);
 #ifdef TACHYON_API
-        // DMA can access RAM without a stage-2 fault. Restore it before
-        // attaching device state and include every block on subsequent saves.
-        if (!image && (ApiDevices::count() || vm.cpus() > 1)) tracker.resume_tracking();
+        // Read-only pmem serves loads directly from its own mapping. Its
+        // flush queue is the only way it can touch guest RAM. Join the
+        // decoder and account for DMA writes before walking that ring.
+        const bool passive = vm.cpus() == 1 && ApiDevices::only_readonly_pmem();
+        if (!image && !passive && (ApiDevices::count() || vm.cpus() > 1)) tracker.resume_tracking();
         if (ApiDevices::count()) {
-            tracker.used.fill(true);
+            if (passive) {
+                devices.before_first_dma([](void* ctx) {
+                    auto& t = *static_cast<Tracker*>(ctx);
+                    t.resume_tracking();
+                    t.used.fill(true);
+                }, &tracker);
+            } else tracker.used.fill(true);
             if (!image) devices.restore();
         }
         if (!paused) vm.resume_peers();
@@ -380,7 +396,7 @@ class Monitor {
 public:
 #ifdef TACHYON_API
     Monitor(const char* path, const char* kernel, const char* image, const char* args)
-        : file(path), kernel(kernel), store(path), tracker{*store.shm},
+        : file(path), kernel(kernel), store(path, true), tracker{*store.shm},
           vcpu(&Monitor::run, this, image, args) {}
 #else
     Monitor(const char* path, const char* image, const char* args)

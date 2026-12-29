@@ -19,6 +19,11 @@ test("preparation produces independent guests, each with a private writable file
   const first = await Sandbox.start(options);
   t.after(() => first.delete());
   assert.equal(first.bootSource, "template");
+  // The readiness marker belongs to the builder. The first user sees only
+  // their command output and no builder policy in their environment.
+  const firstReply = await first.run('printf "ready"');
+  assert.equal(firstReply.exitCode, 0, firstReply.stderr);
+  assert.equal(firstReply.stdout, "ready");
   await first.files.write("/tmp/marker", "first");
   const second = await Sandbox.start();
   t.after(() => second.delete());
@@ -50,6 +55,9 @@ test("the first automatic start saves a clean template for its exact VM size", a
   assert.equal(vm.bootSource, "cold");
   await vm.files.write("/tmp/after-boot", "private");
   await vm.delete();
+  // The builder survives deletion of the foreground VM. Explicit
+  // preparation joins any outstanding background save for this size.
+  await Sandbox.prepare(size);
   const next = await Sandbox.start(size);
   t.after(() => next.delete());
   assert.equal(next.bootSource, "template");
@@ -61,6 +69,7 @@ test("an in-memory pause holds its process and can be converted to a disk checkp
   const vm = await Sandbox.start({ bootMode: "cold" });
   t.after(() => vm.delete());
   assert.equal(vm.bootSource, "cold");
+  assert.equal((await vm.run("printf ready")).stdout, "ready");
   const pid = vm.pid;
   await vm.files.write("/tmp/state", "before");
   await vm.pause({ mode: "memory" });
