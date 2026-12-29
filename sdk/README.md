@@ -1,10 +1,10 @@
 # TachyonVM TypeScript SDK
 
-Boot a Linux VM on your machine, run Bash and Node.js, move files and save a running session. Each running sandbox owns a TachyonVM process and has a persistent ID. The SDK uses a private Unix socket for VM control and the guest's serial port for commands and file transfers. It needs no API key, SSH server or cloud service.
+Boot a Linux VM on your machine, run Bash and Node.js, move files and save a running session. Each running sandbox owns a TachyonVM process and has a persistent ID. The SDK uses a private Unix socket for VM control and the guest console for commands and file transfers. It needs no API key, SSH server or cloud service.
 
 ## Run the examples
 
-Use Apple silicon with [Hypervisor.framework](../README.md#run-on-apple-silicon) or a [Linux KVM host](../linux/README.md) on x86-64 or ARM64. On Linux, run `make kvm-check` to verify access to `/dev/kvm`. Install the host build tools, Python 3, Node.js 22+, npm and Docker. Start Docker before the first build.
+Use Apple silicon with [Hypervisor.framework](../README.md#run-on-apple-silicon) or a [Linux KVM host](../linux/README.md) on x86-64 or ARM64. On Linux, run `make kvm-check` to verify access to `/dev/kvm`. Install the host build tools, Python 3, Node.js 22+, npm, curl and Docker. Start Docker before the first build.
 
 From the TachyonVM checkout, run any of these commands.
 
@@ -16,9 +16,11 @@ npm --prefix sdk run example:snapshot    # Restore a file's earlier contents in 
 make sdk-test                            # Run unit tests and real VM tests
 ```
 
-Run `make sdk` first if you skip the demo. The first build downloads pinned tools, a Linux kernel, development dependencies and a Debian-based Node.js image. Docker supplies Node.js 22, Bash and selected utilities to the [image builder](guest/build.sh). The generated initramfs is about 129 MiB on ARM64 and 131 MiB on x86-64. Once built, the SDK runs offline without Docker or any npm runtime dependencies.
+Run `make sdk` first if you skip the demo. The [image builder](guest/build.sh) downloads pinned tools, a Linux kernel, development dependencies, a Debian-based Node.js 22 image and Debian's static Bash package. It checks the package against a pinned SHA-256 digest and extracts it offline. The initramfs is about 130 MiB on ARM64 and 132 MiB on x86-64. Once built, the SDK runs offline without Docker or any npm runtime dependencies.
 
 ## Prepare a Linux worker
+
+For a one-off job on a new worker, use `await Sandbox.start({ bootMode: "cold" })` to skip saving a template. For repeated jobs, prepare the template before accepting requests. Otherwise the first default `Sandbox.start()` pays for both booting Linux and saving the template.
 
 Build the guest on a Linux KVM worker and run `make sdk-prepare` as the account that will start VMs. Keep `TACHYONVM_HOME` on private local storage. Docker supplies the binaries at build time. A running sandbox needs only the built assets, Node.js and access to the host hypervisor. Keep the controller on the worker. Its control socket is local to that machine.
 
@@ -140,8 +142,10 @@ console.log(result.stdout, result.stderr, result.exitCode, result.signal);
 
 Each command starts in `/tmp` by default. Guest files persist across commands. Shell variables and changes of working directory end with that shell. Pass values through `env` and quote their expansions in Bash. The agent does not inherit the host environment.
 
+The native guest agent prepares a fresh, single-use Bash process for the next command. It sends the script over a private pipe and closes the pipe before Bash evaluates the script. Commands with custom environment variables or a different working directory launch a new shell with those settings. Node starts only when a command runs it.
+
 - A nonzero exit is a result. A timeout sets `timedOut` and exit code 124. The default is 30 seconds and the maximum is 5 minutes. The agent terminates the shell process group at timeout or shell exit. Use foreground jobs.
-- The combined stdout and stderr capture limit is 64 KiB. Check `truncated`. A request including the command, environment, JSON and framing must fit in 4096 bytes. For longer scripts use `files.write()` followed by `bash /tmp/script.sh`.
+- The combined stdout and stderr capture limit is 64 KiB. Check `truncated`. A request including the command, environment, working directory and framing must fit in 4096 bytes. For longer scripts use `files.write()` followed by `bash /tmp/script.sh`.
 - Operations run in order per VM. A pause waits for earlier commands and transfers. Use `kill()` to interrupt work, including boot. Guest errors such as missing files reject with a `GuestError` and a `code`. A lost serial reply can stop the sandbox.
 - Use `try/finally` to release resources. A forced host process kill such as SIGKILL can prevent cleanup.
 
@@ -169,6 +173,10 @@ See the [snapshot example](examples/snapshot.ts) for automatic cleanup. Use a ne
 
 The stock guest agent and commands run as UID/GID 65534 with no new privileges, a syscall filter, read-only procfs and a 32 MiB temporary filesystem at `/tmp`. It has no virtual NIC, vsock, mounted host folder, attached disk or metadata service. A separate, syscall-restricted helper inside the VM reseeds the Linux kernel on restore. It adds no host privileges. A restored program may still retain its own userspace random state. The guest agent and shell share one trust boundary. This is a development tool for trusted workloads. It has no production jailer or independent isolation audit. See the [VM trust model](../scripts/firecracker.md#isolation-and-trust).
 
+The [guest agent](guest/agent.h) and [SDK](src/protocol.ts) exchange bounded binary messages. The SDK also accepts the original JSON protocol for older guest images. On x86 KVM the agent can transfer batches through an emulated console port. Guest init grants access inside the VM and the agent revokes it in each child before executing Bash. This requires no host I/O privileges. Other guests use the serial port.
+
 ## Tests
 
 `npm --prefix sdk test` type-checks the examples and runs unit and Unix-socket tests without a hypervisor. `npm --prefix sdk run test:vm` requires the native VM build and image. It exercises command output, timeouts, unprivileged execution, socket denial, file boundaries, template isolation, in-memory suspension, two-vCPU restore, resume across Node.js processes, timeout behavior and deletion against real guests.
+
+See the [benchmark guide](bench/README.md) to compare fresh boots, prepared starts, command execution and durable pause and resume against another checkout or Bloodbox on the same host.

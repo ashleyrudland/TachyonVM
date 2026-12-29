@@ -125,7 +125,7 @@ endif
 SDK_ARCH := $(shell uname -m | sed 's/^arm64$$/aarch64/')
 SDK_IMAGE := build/sdk/$(SDK_ARCH)/guest.cpio
 
-$(SDK_IMAGE): sdk/guest/build.sh sdk/guest/init.c sdk/guest/agent.js sdk/guest/image.py | guest
+$(SDK_IMAGE): sdk/guest/build.sh sdk/guest/init.c sdk/guest/agent.h sdk/guest/files.h sdk/guest/image.py | guest
 	sdk/guest/build.sh $(SDK_ARCH)
 
 sdk-image: $(SDK_IMAGE)

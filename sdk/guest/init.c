@@ -113,6 +113,8 @@ static void confine(void) {
         prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program)) die("seccomp");
 }
 
+#include "agent.h"
+
 int main(void) {
     if (getpid() != 1) return 1;
     int fd = open("/dev/ttyS0", O_RDWR | O_NOCTTY);
@@ -141,16 +143,12 @@ int main(void) {
         if (dup2(pair[0], SEED_FD) < 0) die("seed descriptor");
         close(pair[0]);
     }
+    probe_console();
     confine();
     pid_t agent = fork();
     if (agent < 0) die("fork");
-    if (!agent) {
-        char *args[] = {"/usr/bin/node", "--max-old-space-size=64", "/agent.js", NULL};
-        char *env[] = {"HOME=/tmp", "PATH=/usr/bin:/bin", "LANG=C", "TZ=UTC",
-                       "TACHYON_SDK_GUEST=1", NULL};
-        execve(args[0], args, env);
-        die("exec");
-    }
+    if (!agent) serve();
+    if (revoke_console()) die("port revoke");
     close(SEED_FD);
     close(0);
     close(1);

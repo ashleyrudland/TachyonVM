@@ -54,7 +54,25 @@ char command() {
     return rc == 0 ? 'Q' : c;
 }
 
+#ifdef TACHYON_API
+// Target the control thread even when a snapshot helper is alive. A SIGIO
+// arriving between poll() and KVM_RUN must also wake an otherwise idle guest.
+uint8_t* control_exit = nullptr;
+struct ControlWake {
+    explicit ControlWake(Machine& vm) {
+        __atomic_store_n(&control_exit, &vm.smp.slots[0].area->immediate_exit, __ATOMIC_RELEASE);
+    }
+    ~ControlWake() { __atomic_store_n(&control_exit, static_cast<uint8_t*>(nullptr), __ATOMIC_RELEASE); }
+};
+void wake(int signal) {
+    if (signal == SIGIO) {
+        auto* byte = __atomic_load_n(&control_exit, __ATOMIC_ACQUIRE);
+        if (byte) __atomic_store_n(byte, 1, __ATOMIC_RELEASE);
+    }
+}
+#else
 void wake(int) {}
+#endif
 void controls() {
     struct sigaction sa{};
     sa.sa_handler = wake;
@@ -67,10 +85,18 @@ void controls() {
     }
     require(!sigprocmask(SIG_UNBLOCK, &signals, nullptr), "cannot unblock control signals");
     int flags = fcntl(0, F_GETFL);
-    require(flags >= 0 && fcntl(0, F_SETOWN, getpid()) >= 0 &&
-            fcntl(0, F_SETFL, flags | O_ASYNC) >= 0, "cannot watch command pipe");
-    // SIGIO normally interrupts KVM_RUN directly. Bound the small race
-    // between polling the pipe and entering KVM even on a silent guest.
+#ifdef TACHYON_API
+    // FTLC's libc headers omit f_owner_ex. This is the Linux UAPI layout
+    // on both x86-64 and arm64, with F_OWNER_TID = 0 and F_SETOWN_EX = 15.
+    struct ThreadOwner { int type; pid_t pid; } owner{0, pid_t(syscall(SYS_gettid))};
+    constexpr int SetOwnerEx = 15;
+    int attached = fcntl(0, SetOwnerEx, &owner);
+#else
+    int attached = fcntl(0, F_SETOWN, getpid());
+#endif
+    require(flags >= 0 && attached >= 0 && fcntl(0, F_SETFL, flags | O_ASYNC) >= 0,
+            "cannot watch command pipe");
+    // Retain a watchdog for idle guests and device polling.
     itimerval timer{};
     timer.it_interval.tv_usec = timer.it_value.tv_usec = 10000;
     require(!setitimer(ITIMER_REAL, &timer, nullptr), "cannot arm KVM watchdog");
@@ -615,6 +641,9 @@ int main(int argc, char** argv) try {
 #endif
         if (start == 'B') vm.send('p');
     }
+#ifdef TACHYON_API
+    ControlWake control_wake(vm);
+#endif
     controls();
 #ifdef TACHYON_API
     Secondaries aps(vm);
@@ -641,6 +670,8 @@ int main(int argc, char** argv) try {
     for (;;) {
         snap.reap(false);
 #ifdef TACHYON_API
+        // Clear stale kicks before checking both sources of pending work.
+        __atomic_store_n(&vm.smp.slots[0].area->immediate_exit, 0, __ATOMIC_RELEASE);
         preparation.reap(reply);
 #endif
         if (!paused && !pending()) {
@@ -666,7 +697,15 @@ int main(int argc, char** argv) try {
         }
         char op = command();
         snap.reap(true);
-        if (op == 'Q') return 0;
+        if (op == 'Q') {
+#if defined(TACHYON_API) && defined(__x86_64__)
+            // Demand restore has one vCPU and no device or DMA readers.
+            // This thread will never re-enter KVM. A save (including a
+            // prepared save) has already joined the loader before reading.
+            if (loader.demand) loader.discard();
+#endif
+            return 0;
+        }
         if (op == 'M') {
             ack(reply);
             send_all(reply, loader.demand ? "F" : "E", 1);
@@ -745,15 +784,25 @@ int main(int argc, char** argv) try {
             send_device_response(reply, result);
             continue;
         }
-        else if (op == 'T') {
+        else if (op == 'T' || op == 'A') {
             // Consume the whole frame even if the sender must retry later.
-            const auto byte = static_cast<unsigned char>(command(true));
-            BusLock lock(vm.smp);
-            if (!vm.can_send()) {
-                send_all(reply, "F", 1);
-                continue;
+            const unsigned size = op == 'T' ? 1 : static_cast<unsigned char>(command(true));
+            require(size, "empty UART batch");
+            uint8_t bytes[255];
+            for (unsigned pos = 0; pos < size;) {
+                auto n = read(0, bytes + pos, size - pos);
+                if (n < 0 && errno == EINTR) continue;
+                require(n > 0, "truncated UART batch");
+                pos += n;
             }
-            vm.send(byte);
+            uint8_t accepted;
+            {
+                BusLock lock(vm.smp);
+                accepted = vm.queue_serial(bytes, size);
+            }
+            if (op == 'T') accepted = accepted ? 'K' : 'F';
+            send_all(reply, &accepted, 1);
+            continue;
         }
 #endif
         else throw std::runtime_error("unknown monitor command");

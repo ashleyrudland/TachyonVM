@@ -6,6 +6,7 @@ import { writeFile } from "node:fs/promises";
 import { Agent, request, type IncomingMessage } from "node:http";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { encodeRequest, decodeReply } from "./protocol.js";
 import { saveTogether } from "./store.js";
 
 export type LaunchOptions = {
@@ -17,6 +18,7 @@ export type LaunchOptions = {
   bootTimeoutMs: number;
   restore?: string;
   reseed?: boolean;
+  binary?: boolean;
 };
 
 type Message = Record<string, unknown>;
@@ -67,13 +69,30 @@ function validate(config: Message, options: LaunchOptions): void {
 }
 
 // Keep partial frames bounded even when the UART delivers a byte at a time.
-async function* lines(stream: NodeJS.ReadableStream): AsyncGenerator<Buffer> {
+async function* frames(stream: NodeJS.ReadableStream, binary: () => boolean): AsyncGenerator<Buffer> {
   const buffer = Buffer.allocUnsafe(MAX_REPLY);
-  let used = 0;
+  let used = 0, target = 4;
   for await (const data of stream) {
     const chunk = Buffer.from(data);
     let pos = 0;
     while (pos < chunk.length) {
+      // Boot diagnostics and v1 use lines. Once the guest advertises v2,
+      // consume a bounded length prefix, including across UART read boundaries.
+      if (binary()) {
+        const n = chunk.copy(buffer, used, pos, pos + target - used);
+        used += n;
+        pos += n;
+        if (used === 4) {
+          target = buffer.readUInt32LE();
+          if (target < 6 || target > MAX_REPLY) throw new Error("Invalid guest response length");
+        }
+        if (used === target) {
+          yield buffer.subarray(0, used);
+          used = 0;
+          target = 4;
+        }
+        continue;
+      }
       const newline = chunk.indexOf(10, pos);
       const end = newline < 0 ? chunk.length : newline;
       if (used + end - pos > MAX_REPLY) throw new Error("Oversized guest response");
@@ -135,6 +154,7 @@ function track(vm: Transport, dir: string): void {
 export class Transport {
   readonly pid: number;
   canReseed = false;
+  private binary = false;
   private readonly agent = new Agent({ keepAlive: true, maxSockets: 1, timeout: 10_000 });
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly socket: string;
@@ -148,7 +168,7 @@ export class Transport {
     this.child = child;
     this.pid = pid;
     this.socket = join(dir, "api");
-    this.serial = lines(child.stdout);
+    this.serial = frames(child.stdout, () => this.binary);
     track(this, dir);
     this.exited = new Promise<void>((done) => {
       child.once("exit", () => { this.agent.destroy(); cleanup(pid, dir); done(); });
@@ -253,6 +273,7 @@ export class Transport {
       // The VMM reads serial input only when running. Queue the handshake as
       // we resume, after validating the paused guest and its devices.
       this.canReseed = opts.reseed === true;
+      this.binary = opts.binary === true;
       const hello = this.canReseed
         ? { op: "reseed", seed: randomBytes(32).toString("base64") }
         : { op: "ping" };
@@ -264,7 +285,9 @@ export class Transport {
     await this.http("PUT", "/machine-config", { vcpu_count: opts.vcpus, mem_size_mib: opts.memoryMiB });
     await this.http("PUT", "/boot-source", {
       kernel_image_path: resolve(opts.kernel), initrd_path: resolve(opts.initrd),
-      boot_args: "console=ttyS0 quiet reboot=k panic=1 rootfstype=ramfs",
+      // The isolated SDK machine has neither PCI devices nor a keyboard.
+      boot_args: "console=ttyS0 quiet reboot=k panic=1 rootfstype=ramfs" +
+        (process.arch === "x64" ? " pci=off i8042.noaux i8042.nokbd" : ""),
     });
     validate(await this.http("GET", "/vm/config"), opts);
     await this.http("PUT", "/actions", { action_type: "InstanceStart" });
@@ -276,10 +299,12 @@ export class Transport {
       if (bytes > 65536) throw new Error("Excessive guest boot diagnostics");
       if (line[0] !== 33 || line[1] !== 123) continue;
       const greeting = parse(line.subarray(1));
-      if (greeting.ready !== "tachyon-sdk/1" || greeting.uid !== 65534 ||
-          greeting.arch !== process.arch || typeof greeting.node !== "string") {
+      const binary = greeting.ready === "tachyon-sdk/2" && greeting.reseed === true;
+      const legacy = greeting.ready === "tachyon-sdk/1" && typeof greeting.node === "string";
+      if ((!binary && !legacy) || greeting.uid !== 65534 || greeting.arch !== process.arch) {
         throw new Error("Unexpected TachyonVM guest agent or identity");
       }
+      this.binary = binary;
       this.canReseed = greeting.reseed === true;
       return;
     }
@@ -296,14 +321,14 @@ export class Transport {
     if (!this.alive) throw new Error("TachyonVM is stopped");
     if (this.pending) throw new Error("Another guest request is pending");
     const id = ++this.sequence;
-    const packet = Buffer.from(JSON.stringify({ ...request, id }) + "\n");
+    const packet = this.binary ? encodeRequest(request, id) : Buffer.from(JSON.stringify({ ...request, id }) + "\n");
     if (packet.length > MAX_REQUEST) throw new RangeError("Guest request exceeds 4096 bytes");
     this.pending = true;
     try {
       this.child.stdin.write(packet);
       const line = await deadline(this.nextLine(), timeoutMs, "Guest response");
-      if (line[0] !== 33) throw new Error("Invalid guest frame");
-      const reply = parse(line.subarray(1));
+      if (!this.binary && line[0] !== 33) throw new Error("Invalid guest frame");
+      const reply = this.binary ? decodeReply(request, id, line) : parse(line.subarray(1));
       if (reply.id !== id) throw new Error("Guest response ID mismatch");
       if (object(reply.error) && typeof reply.error.code === "string" &&
           typeof reply.error.message === "string" && !("result" in reply)) {
@@ -336,7 +361,7 @@ export class Transport {
         this.http("PUT", "/snapshot/create", {
           snapshot_type: "Full", mem_file_path: join(dir, "memory"), snapshot_path: join(dir, "state"),
         }),
-        writeFile(join(dir, "sdk.json"), JSON.stringify(metadata), { mode: 0o600, flag: "wx", flush: true }),
+        writeFile(join(dir, "sdk.json"), JSON.stringify({ ...metadata, binary: this.binary }), { mode: 0o600, flag: "wx", flush: true }),
       );
     } catch (error) {
       rmSync(dir, { recursive: true, force: true });

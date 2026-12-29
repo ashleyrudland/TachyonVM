@@ -42,6 +42,89 @@ test("Bash runs in an unprivileged Linux guest with no host mounts, environment 
   assert.equal((await vm.run("echo still-alive")).stdout, "still-alive\n");
 });
 
+test("each command gets fresh Bash state, private descriptors and EOF on stdin", async t => {
+  const vm = await start();
+  t.after(() => vm.delete());
+  // A waiting interpreter must report this command, with a new clock.
+  await delay(1200);
+  const identity = 'printf "%s\\n%s" "$SECONDS" "$BASH_EXECUTION_STRING"';
+  assert.equal((await vm.run(identity)).stdout, "0\n" + identity);
+  const probe = [
+    "set -eu",
+    '[[ ! -L /proc/$$/fd/3 && ! -t 0 ]]',
+    "if IFS= read -r line; then exit 71; fi",
+    'printf "%s\\n%s\\n" "$$" "$PWD"',
+  ].join("\n");
+  const first = await vm.run(probe + '\nexport LEAK=wrong; cd /; exec 3>/tmp/first; printf ok >&3', { timeoutMs: 2000 });
+  assert.equal(first.exitCode, 0, first.stderr);
+  assert.match(first.stdout, /^\d+\n\/tmp\n$/);
+  assert.equal(await vm.files.read("/tmp/first"), "ok");
+
+  const dir = "/tmp/space ' and λ";
+  const value = "line one\nline two = '$HOME' \\ $(echo unexpanded)";
+  await vm.files.mkdir(dir);
+  const custom = await vm.run(probe + '\n[[ ! -v LEAK ]]; printf "%s" "$MESSAGE"', {
+    cwd: dir, env: { MESSAGE: value }, timeoutMs: 2000,
+  });
+  assert.equal(custom.exitCode, 0, custom.stderr);
+  const pid = custom.stdout.split("\n")[0];
+  assert.match(pid, /^\d+$/);
+  assert.equal(custom.stdout, pid + "\n" + dir + "\n" + value);
+  const next = await vm.run(probe + '\n[[ ! -v LEAK && ! -v MESSAGE ]]', { timeoutMs: 2000 });
+  assert.equal(next.exitCode, 0, next.stderr);
+  assert.match(next.stdout, /^\d+\n\/tmp\n$/);
+  assert.equal(new Set([first.stdout, custom.stdout, next.stdout].map(s => s.split("\n")[0])).size, 3);
+});
+
+test("multiline scripts preserve literal text and command output cannot impersonate the guest agent", async t => {
+  const vm = await start();
+  t.after(() => vm.delete());
+  const literal = "λ 🙂 $HOME $(printf wrong) `printf wrong` ' \" | & * \\\\";
+  const script = [
+    "# A here-document and a function spanning multiple lines",
+    "emit() {",
+    "  cat <<'TEXT'",
+    literal,
+    "TEXT",
+    "}",
+    "emit",
+    "printf '!{\"id\":1,\"result\":\"pong\"}\\n'",
+    "printf '\\006\\000\\000\\000\\001\\000' >&2",
+    "exit 23",
+  ].join("\n");
+  assert.deepEqual(await vm.run(script), {
+    stdout: literal + '\n!{"id":1,"result":"pong"}\n', stderr: "\x06\0\0\0\x01\0",
+    exitCode: 23, signal: null, timedOut: false, truncated: false,
+  });
+  assert.equal((await vm.run("printf ready")).stdout, "ready");
+});
+
+test("signals and timeouts leave no running children and the guest remains controllable", async t => {
+  const vm = await start();
+  t.after(() => vm.delete());
+  const signal = await vm.run("kill -USR1 $$");
+  assert.deepEqual(signal, {
+    stdout: "", stderr: "", exitCode: 138, signal: "SIGUSR1", timedOut: false, truncated: false,
+  });
+  for (const wait of [false, true]) {
+    const command = 'sleep 30 & child=$!; printf "%s" "$child"; ' + (wait ? 'wait "$child"' : "exit 0");
+    const job = await vm.run(command, { timeoutMs: wait ? 250 : 2000 });
+    assert.equal(job.timedOut, wait);
+    assert.equal(job.exitCode, wait ? 124 : 0, job.stderr);
+    assert.match(job.stdout, /^\d+$/);
+    // Allow PID 1 to reap a killed background process before checking its PID.
+    const gone = await vm.run(
+      'for i in {1..100}; do kill -0 "$CHILD" 2>/dev/null || exit 0; sleep 0.01; done; exit 1',
+      { env: { CHILD: job.stdout } },
+    );
+    assert.equal(gone.exitCode, 0, "Background process survived its command");
+  }
+  await vm.files.write("/tmp/after", "still in control");
+  await vm.pause();
+  await vm.resume();
+  assert.equal((await vm.run("cat /tmp/after")).stdout, "still in control");
+});
+
 test("command timeout, capture limit, and queue recovery", async t => {
   const vm = await start();
   t.after(() => vm.delete());

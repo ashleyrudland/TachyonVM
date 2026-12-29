@@ -53,7 +53,6 @@ class DeviceRequests(unittest.TestCase):
         self.assertEqual((launch["op"], launch["cpus"], launch["ram_mib"]), ("B", 1, 256))
         return launch["args"], launch["board"]
 
-    @unittest.skipUnless(sys.platform == "darwin", "HVF serial batches")
     def test_serial_backpressure_and_pause(self):
         self.start()
         self.request("PATCH", "/vm", state="Paused")

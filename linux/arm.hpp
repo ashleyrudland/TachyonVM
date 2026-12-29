@@ -2,6 +2,7 @@
 
 #include "../src/boot.hpp"
 #include "uapi.hpp"
+#include "uart.hpp"
 
 #ifdef TACHYON_API
 #include "smp.hpp"
@@ -14,11 +15,6 @@ inline constexpr uint64_t RamBase = 0x80000000, RamSize = 512ull << 20;
 inline constexpr uint64_t UartBase = 0x40000000, GicDist = 0x3fff0000;
 inline constexpr uint64_t GicRedist = GicDist - 256 * 0x20000;
 inline constexpr unsigned UartSpi = 32;
-
-struct SerialState {
-    uint16_t divisor;
-    uint8_t ier, lcr, mcr, scratch, tx_pending, fifo[16], head, count;
-};
 
 // KVM_GET_REG_LIST varies by host. Keep the register IDs along with their
 // values, and require exactly the same list on the destination vCPU.
@@ -64,7 +60,7 @@ public:
 #ifdef TACHYON_API
     PowerButton power;
     class ApiDevices* devices = nullptr;
-    bool can_send() const { return uart_.count < sizeof(uart_.fifo); }
+    unsigned queue_serial(const uint8_t*, unsigned);
 #endif
     int vm_fd() const { return vm_; }
 
@@ -76,6 +72,7 @@ private:
     SerialState uart_{};
     void release();
 #ifdef TACHYON_API
+    SerialInput input_;
     void save_core(CoreState&, int cpu, unsigned index);
     void restore_core(const CoreState&, int cpu, unsigned index);
 #endif

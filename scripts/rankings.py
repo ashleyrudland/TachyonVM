@@ -2,8 +2,9 @@
 """Regenerate the ranked README tables from the published KVM trials."""
 import argparse
 import json
+import math
 from pathlib import Path
-from statistics import median_high
+from statistics import median, median_high, quantiles
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,6 +14,7 @@ from linux import http_report, report
 START = "<!-- rankings:start -->"
 END = "<!-- rankings:end -->"
 HTTP_START, HTTP_END = "<!-- http:start -->", "<!-- http:end -->"
+BOX_START, BOX_END = "<!-- bloodbox:start -->", "<!-- bloodbox:end -->"
 LABELS = {
     "answer": "Load acknowledgement", "p": "First guest reply",
     "launch_answer": "Launch to acknowledgement", "launch_p": "Launch to reply",
@@ -102,6 +104,47 @@ def render():
     return "\n".join([*lines, END])
 
 
+def bloodbox_rankings(doc):
+    metrics = ["start", "first", "startToFirst", "repeat", "shell", "external", "delete"]
+    if (doc["unit"] != "ms" or doc["metrics"] != metrics or
+            doc["rounds"] != {"cold": [30], "template": [30, 60]}):
+        raise ValueError("Unexpected Bloodbox benchmark format or trial counts")
+    labels = ["Start", "First `echo hi`", "Start through first reply", "Second `echo hi`",
+              "Shell arithmetic", "`uname -s`", "Delete"]
+    lines = [BOX_START]
+    for mode, title in (("cold", "Fresh boot"), ("template", "Prepared start")):
+        count = sum(doc["rounds"][mode])
+        columns = []
+        for variant in ("Blood", "Rust"):
+            for product in ("tachyon", "bloodbox"):
+                rows = doc[variant][mode][product]
+                if len(rows) != count or any(
+                        len(row) != len(metrics) or not all(math.isfinite(x) and x > 0 for x in row)
+                        or row[2] < row[0] + row[1] for row in rows):
+                    raise ValueError(f"Invalid {variant} / {mode} samples for {product}")
+                columns.append(list(zip(*rows)))
+
+        def chart(stat, aggregate, indices):
+            lines.extend([f"| {title} · {stat} (ms) | TachyonVM vs Bloodbox (Blood) | TachyonVM vs Bloodbox (Rust) |",
+                          "|---|---:|---:|"])
+            for i in indices:
+                a, b, c, d = (aggregate(col[i]) for col in columns)
+                lines.append(f"| {labels[i]} | **{a:.2f}** vs {b:.2f} | **{c:.2f}** vs {d:.2f} |")
+
+        # Use Bloodbox's exclusive percentile on individual trials, including
+        # the measured end-to-end interval. Do not add or average percentiles.
+        def tail(values):
+            return quantiles(values, n=20, method="exclusive")[18]
+
+        chart("p95", tail, range(4))
+        lines.extend(["", f"<details><summary>{title} · all medians and remaining p95s ({count} trials)</summary>", ""])
+        chart("Median", median, range(len(metrics)))
+        lines.append("")
+        chart("p95", tail, range(4, len(metrics)))
+        lines.extend(["", "</details>", ""])
+    return "\n".join([*lines, BOX_END])
+
+
 def http_rankings(doc, repeat):
     http_report.validate(doc)
     http_report.validate(repeat)
@@ -174,6 +217,9 @@ if __name__ == "__main__":
     start = updated.index(HTTP_START)
     end = updated.index(HTTP_END, start) + len(HTTP_END)
     updated = updated[:start] + http_rankings(read("http"), read("http-repeat")) + updated[end:]
+    start = updated.index(BOX_START)
+    end = updated.index(BOX_END, start) + len(BOX_END)
+    updated = updated[:start] + bloodbox_rankings(read("bloodbox")) + updated[end:]
     if args.write:
         path.write_text(updated)
     elif updated != text:

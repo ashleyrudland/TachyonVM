@@ -4,6 +4,7 @@
 #elif defined(__x86_64__)
 #include <cstdint>
 #include "uapi.hpp"
+#include "uart.hpp"
 #include <pthread.h>
 #ifdef TACHYON_API
 #include "smp.hpp"
@@ -17,10 +18,6 @@ struct Boot {
 };
 Boot load_guest(void* ram, const char* kernel, const char* initrd, const char* args);
 
-struct SerialState {
-    uint16_t divisor;
-    uint8_t ier, lcr, mcr, scratch, tx_pending, fifo[16], head, count;
-};
 struct CpuId {
     uint32_t nent, pad;
     kvm_cpuid_entry2 entries[256];
@@ -90,7 +87,7 @@ public:
     class ApiDevices* devices = nullptr;
     Keyboard keyboard;
     void keyboard_irq();
-    bool can_send() const { return uart_.count < sizeof(uart_.fifo); }
+    unsigned queue_serial(const uint8_t*, unsigned);
 #endif
     int vm_fd() const { return vm_; }
     void set_memory(void* ram, bool log_dirty = false);
@@ -117,6 +114,7 @@ private:
     SerialState uart_{};
     void release();
 #ifdef TACHYON_API
+    SerialInput input_;
     void save_core(CoreState&, int cpu, unsigned index);
     void restore_core(const CoreState&, int cpu, unsigned index);
     void prepare_cpuid(int cpu, unsigned index, unsigned count);

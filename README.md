@@ -8,6 +8,77 @@ Choose the build for your workload. The **benchmark monitor** is about 137 kB on
 
 ## Sandbox speed comparison
 
+[Command execution against Bloodbox](#bloodbox-comparison) · [Snapshots and restores against BloodVM and Firecracker](#same-host-http-comparison)
+
+### Bloodbox comparison
+
+From the request to boot a fresh Linux guest through the first `echo hi` reply, TachyonVM took **340–345 ms at p95** and the two [Bloodbox implementations](https://github.com/tonychang04/bloodbox/tree/cce03df3bc5455a9139b6724f4747fe2320fb193) took **942–943 ms**. With a prepared snapshot, the same end-to-end operation took **about 58 ms** on TachyonVM and **80 ms** on Bloodbox.
+
+Each column pairs TachyonVM with one Bloodbox implementation in a separate run. The first number is TachyonVM's time. Lower is faster.
+
+<!-- bloodbox:start -->
+| Fresh boot · p95 (ms) | TachyonVM vs Bloodbox (Blood) | TachyonVM vs Bloodbox (Rust) |
+|---|---:|---:|
+| Start | **342.55** vs 939.42 | **337.15** vs 936.63 |
+| First `echo hi` | **3.04** vs 4.49 | **2.88** vs 5.93 |
+| Start through first reply | **345.29** vs 943.22 | **339.90** vs 941.63 |
+| Second `echo hi` | **2.53** vs 3.45 | **2.44** vs 4.16 |
+
+<details><summary>Fresh boot · all medians and remaining p95s (30 trials)</summary>
+
+| Fresh boot · Median (ms) | TachyonVM vs Bloodbox (Blood) | TachyonVM vs Bloodbox (Rust) |
+|---|---:|---:|
+| Start | **331.65** vs 906.26 | **331.29** vs 920.08 |
+| First `echo hi` | **2.70** vs 3.90 | **2.53** vs 5.14 |
+| Start through first reply | **334.25** vs 910.37 | **333.79** vs 925.28 |
+| Second `echo hi` | **2.05** vs 2.84 | **2.01** vs 3.31 |
+| Shell arithmetic | **2.00** vs 2.81 | **1.92** vs 3.10 |
+| `uname -s` | **3.64** vs 4.83 | **3.67** vs 5.15 |
+| Delete | **14.91** vs 39.71 | **15.29** vs 37.59 |
+
+| Fresh boot · p95 (ms) | TachyonVM vs Bloodbox (Blood) | TachyonVM vs Bloodbox (Rust) |
+|---|---:|---:|
+| Shell arithmetic | **2.29** vs 3.36 | **2.24** vs 3.81 |
+| `uname -s` | **3.99** vs 5.27 | **4.36** vs 6.15 |
+| Delete | **20.59** vs 45.22 | **20.25** vs 42.81 |
+
+</details>
+
+| Prepared start · p95 (ms) | TachyonVM vs Bloodbox (Blood) | TachyonVM vs Bloodbox (Rust) |
+|---|---:|---:|
+| Start | **54.24** vs 61.81 | **53.52** vs 60.16 |
+| First `echo hi` | **4.60** vs 20.28 | **5.19** vs 20.90 |
+| Start through first reply | **58.26** vs 80.32 | **57.73** vs 80.02 |
+| Second `echo hi` | **4.38** vs 5.14 | **5.10** vs 5.11 |
+
+<details><summary>Prepared start · all medians and remaining p95s (90 trials)</summary>
+
+| Prepared start · Median (ms) | TachyonVM vs Bloodbox (Blood) | TachyonVM vs Bloodbox (Rust) |
+|---|---:|---:|
+| Start | **49.67** vs 56.40 | **48.83** vs 56.84 |
+| First `echo hi` | **3.49** vs 17.77 | **3.56** vs 20.07 |
+| Start through first reply | **53.30** vs 74.72 | **52.70** vs 77.01 |
+| Second `echo hi` | **3.25** vs 4.44 | **3.19** vs 4.72 |
+| Shell arithmetic | **3.25** vs 4.32 | **3.16** vs 4.06 |
+| `uname -s` | **5.87** vs 9.98 | **5.82** vs 11.35 |
+| Delete | **20.05** vs 35.21 | **21.28** vs 32.70 |
+
+| Prepared start · p95 (ms) | TachyonVM vs Bloodbox (Blood) | TachyonVM vs Bloodbox (Rust) |
+|---|---:|---:|
+| Shell arithmetic | **4.60** vs 4.82 | **4.52** vs 5.10 |
+| `uname -s` | **7.27** vs 10.93 | **7.05** vs 12.27 |
+| Delete | **24.75** vs 40.86 | **27.91** vs 37.91 |
+
+</details>
+
+<!-- bloodbox:end -->
+
+The second command after a prepared start was effectively tied in the Rust comparison. Each pair used the same local HTTP client, one vCPU per guest, 512 MiB of guest RAM and no guest internet access. Each product used its own guest image and shell. Bloodbox ran on Firecracker. These timings include the local API round trip.
+
+Fresh starts use `bootMode: "cold"` to skip saving a template. Prepared starts use a snapshot created before the trial. The default SDK start on an empty worker also saves a template for future use.
+
+[Timing samples](results/linux/bloodbox.json) · [Method and reproduction steps](sdk/bench/README.md#reproduce-the-bloodbox-comparison)
+
 <!-- http:start -->
 ### Same-host HTTP comparison
 

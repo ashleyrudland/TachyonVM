@@ -25,6 +25,7 @@ import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { writeFileSync } from "node:fs";
 const mode = ${JSON.stringify(mode)};
+const binary = mode.startsWith("binary");
 const socket = process.argv[3];
 const config = {
   "machine-config": { vcpu_count: 1, mem_size_mib: 512 },
@@ -38,7 +39,8 @@ createServer((req, res) => {
   req.on("end", () => {
     if (req.url === "/actions" && mode !== "silent") {
       process.stdout.write("booting\\n!linux\\n");
-      send({ ready: "tachyon-sdk/1", uid: mode === "root" ? 0 : 65534, arch: process.arch, node: process.version });
+      if (binary) send({ ready: "tachyon-sdk/2", uid: 65534, arch: process.arch, reseed: true });
+      else send({ ready: "tachyon-sdk/1", uid: mode === "root" ? 0 : 65534, arch: process.arch, node: process.version });
     }
     if (req.url === "/vm" && mode === "broken") {
       res.writeHead(200, { "Content-Length": 42 });
@@ -54,7 +56,20 @@ createServer((req, res) => {
     res.end();
   });
 }).listen(socket);
-createInterface({ input: process.stdin }).on("line", line => {
+if (binary) {
+  let input = Buffer.alloc(0);
+  process.stdin.on("data", bytes => {
+    input = Buffer.concat([input, bytes]);
+    if (input.length < 4 || input.length < input.readUInt16LE()) return;
+    const id = input[2], op = input[3];
+    input = Buffer.alloc(0);
+    const reply = Buffer.from([6, 0, 0, 0, id, op === 83 ? 2 : 0]);
+    if (mode === "binary-short") reply.writeUInt32LE(5);
+    if (mode === "binary-huge") reply.writeUInt32LE(0xffffffff);
+    process.stdout.write(reply.subarray(0, 2));
+    setTimeout(() => process.stdout.write(reply.subarray(2)), 5);
+  });
+} else createInterface({ input: process.stdin }).on("line", line => {
   const { id, op } = JSON.parse(line);
   if (op === "hang") return;
   if (op === "exit") process.exit(1);
@@ -82,6 +97,24 @@ createInterface({ input: process.stdin }).on("line", line => {
 }
 
 describe("local VM transport", { skip: process.platform === "win32" }, () => {
+  test("negotiates binary framing and restores it before requesting a fresh seed", async t => {
+    const mock = fixture(t, "binary");
+    const vm = await mock.start();
+    assert(vm.canReseed);
+    await assert.rejects(vm.rpc({ op: "stat", path: "/absent" }, 3000), { code: "ENOENT" });
+    assert.equal(await vm.rpc({ op: "ping" }, 3000), "pong");
+    const clone = await mock.start({ restore: "/snapshot", binary: true, reseed: true });
+    assert.equal(await clone.rpc({ op: "ping" }, 3000), "pong");
+  });
+
+  test("rejects impossible binary lengths before waiting for a payload", async t => {
+    for (const mode of ["binary-short", "binary-huge"]) {
+      const vm = await fixture(t, mode).start();
+      await assert.rejects(vm.rpc({ op: "ping" }, 3000), /response length/);
+      assert(!vm.alive);
+    }
+  });
+
   test("rejects a missing executable, unexpected hardware or privileged agent", async t => {
     const mock = fixture(t);
     await assert.rejects(mock.start({ api: mock.options.api + ".absent" }), { code: "ENOENT" });

@@ -60,7 +60,7 @@ def worker():
             continue
         elif op in (b"T", b"A"):
             size = 1 if op == b"T" else stream.read(1)[0]
-            if not 1 <= size <= 16:
+            if not 1 <= size <= (16 if sys.platform == "darwin" else 255):
                 raise ValueError("Invalid UART batch size")
             data = stream.read(size)
             if op == b"A":

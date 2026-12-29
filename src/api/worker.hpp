@@ -157,8 +157,7 @@ struct Worker {
     void shutdown() {
         command_fd.reset(); reply_fd.reset();
         if (pid <= 0) return;
-#ifdef __APPLE__
-        // Reap the HVF monitor promptly after releasing a paused guest. Keep
+        // Reap the monitor promptly after releasing a paused guest. Keep
         // the same two-second grace period for a worker still decoding RAM.
         const auto deadline = millis() + 2000;
         while (millis() < deadline) {
@@ -166,13 +165,6 @@ struct Worker {
             if (r == pid || (r < 0 && errno == ECHILD)) { pid = -1; return; }
             usleep(500);
         }
-#else
-        for (int i = 0; i < 200; ++i) {
-            pid_t r = waitpid(pid, nullptr, WNOHANG);
-            if (r == pid || (r < 0 && errno == ECHILD)) { pid = -1; return; }
-            usleep(10000);
-        }
-#endif
         kill(pid, SIGKILL);
         while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
         pid = -1;
@@ -188,11 +180,15 @@ struct Worker {
         try { put(command_fd.fd, cmd); return ack(cmd.front() == 'T'); }
         catch (...) { shutdown(); throw; }
     }
-#ifdef __APPLE__
-    // One control round trip per 16550 FIFO. The worker returns the number
-    // actually queued, so the server keeps any suffix across backpressure.
+    // The worker returns the number actually queued, so the server keeps
+    // any suffix across backpressure. HVF accepts a single FIFO per frame.
     size_t serial_batch(const string& pending) {
-        auto count = std::min<size_t>(pending.size(), 16);
+#ifdef __APPLE__
+        constexpr size_t limit = 16;
+#else
+        constexpr size_t limit = 255;
+#endif
+        auto count = std::min(pending.size(), limit);
         try {
             put(command_fd.fd, string("A") + static_cast<char>(count) + pending.substr(0, count));
             unsigned char accepted;
@@ -201,7 +197,6 @@ struct Worker {
             return accepted;
         } catch (...) { shutdown(); throw; }
     }
-#endif
     vector<uint64_t> device(const vector<string>& args) {
         string msg = encode(args);
         check(!msg.empty() && msg.size() <= 65536, "Invalid device command length");

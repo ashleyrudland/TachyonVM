@@ -4,8 +4,12 @@
 set -eu
 cd "$(dirname "$0")/../.."
 case ${1:-$(uname -m)} in
-    aarch64|arm64) arch=aarch64; platform=linux/arm64 ;;
-    x86_64|amd64) arch=x86_64; platform=linux/amd64 ;;
+    aarch64|arm64)
+        arch=aarch64; platform=linux/arm64
+        bash_sha=b592f626c16f70b65dc44a8018a49bd115c97249102f6a41260b10d9aa6428eb ;;
+    x86_64|amd64)
+        arch=x86_64; platform=linux/amd64
+        bash_sha=f62e37fc6c2c14417f270323066b4c621db5dc151a26f7a1f58e3fc24111d1c8 ;;
     *) echo "Usage: sdk/guest/build.sh [aarch64|x86_64]" >&2; exit 2 ;;
 esac
 case $(uname -s) in
@@ -20,16 +24,39 @@ tmp=$(mktemp -d "$out/stage.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 "$zig" cc --target="$arch-linux-musl" -O2 -s -static -Wall -Wextra -Werror sdk/guest/init.c -o "$tmp/init"
 
-# Debian Bookworm Node 22 multi-platform index. After the initial pull the
-# build container itself runs offline, read-only and without capabilities.
-image=node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
-docker run --rm --platform "$platform" --network none --read-only --cap-drop ALL \
-    --security-opt no-new-privileges --user 65534:65534 --entrypoint /bin/bash -i "$image" -se > "$tmp/runtime.tar" <<'SCRIPT'
+# A fresh shell runs for each command. Use Bookworm's static build to avoid
+# loading and relocating shared libraries on every exec. Pin the package to
+# the SHA-256 in Debian's signed Bookworm index and recheck cached bytes.
+package=bash-static_5.2.15-2+b13_${platform#linux/}.deb
+deb=.assets/sdk/$package
+verify_bash() {
+    if command -v sha256sum >/dev/null; then
+        echo "$bash_sha  $1" | sha256sum -c - >/dev/null
+    else
+        echo "$bash_sha  $1" | shasum -a 256 -c - >/dev/null
+    fi
+}
+if [ ! -f "$deb" ] || ! verify_bash "$deb"; then
+    mkdir -p .assets/sdk
+    curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+        "https://deb.debian.org/debian/pool/main/b/bash/$package" -o "$tmp/bash.deb"
+    verify_bash "$tmp/bash.deb"
+    mv "$tmp/bash.deb" "$deb"
+fi
 
-set -o pipefail
+# Debian Bookworm Node 22 multi-platform index. Both extraction steps run
+# offline, read-only and without capabilities. No package scripts are run.
+image=node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+extract_runtime() {
+    docker run --rm --platform "$platform" --network none --read-only --cap-drop ALL \
+        --security-opt no-new-privileges --user 65534:65534 --entrypoint /bin/bash -i \
+        "$image" -eo pipefail "$@"
+}
+extract_runtime -c 'dpkg-deb --fsys-tarfile - | tar -xOf - ./bin/bash-static' < "$deb" > "$tmp/bash"
+extract_runtime -s > "$tmp/runtime.tar" <<'SCRIPT'
 cd /
 set -- usr/local/bin/node
-for command in awk base64 basename bash cat chmod cmp cp cut date dd df diff dirname du echo \
+for command in awk base64 basename cat chmod cmp cp cut date dd df diff dirname du echo \
     env false find grep gzip head id ln ls mkdir mktemp mv od paste printf pwd readlink realpath \
     rm rmdir sed seq sha256sum sleep sort stat tail tar tee test touch tr true uname uniq wc \
     whoami xargs yes; do
@@ -42,6 +69,6 @@ libraries=$(ldd "$@" | awk '$2 == "=>" && index($3, "/") == 1 {print substr($3, 
 tar --dereference --hard-dereference -cf - "$@" $libraries
 SCRIPT
 
-python3 -I sdk/guest/image.py "$arch" "$tmp/runtime.tar" "$tmp/init" sdk/guest/agent.js "$tmp/guest.cpio"
+python3 -I sdk/guest/image.py "$arch" "$tmp/runtime.tar" "$tmp/init" "$tmp/bash" "$tmp/guest.cpio"
 mv "$tmp/guest.cpio" "$out/guest.cpio"
 echo "Built $out/guest.cpio"

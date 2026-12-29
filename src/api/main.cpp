@@ -195,14 +195,12 @@ void serve(Instance& vm, Listener& server) {
             else if (!count || errno!=EINTR) console = false;
         }
         while (!pending.empty() && vm.worker && !vm.paused) {
-#ifdef __APPLE__
             if (pending.size() > 1) {
                 auto accepted = vm.worker->serial_batch(pending);
                 if (!accepted) break;
                 pending.erase(0,accepted);
                 continue;
             }
-#endif
             if (!vm.worker->command(string("T")+pending.front())) break;
             pending.erase(0,1);
         }

@@ -31,7 +31,8 @@ SOURCES = (
     "linux/restore_trio.py", "linux/restore_trio_test.py",
     "linux/save_series.py", "linux/save_series_test.py",
     "linux/gap_probe.py", "linux/gap_probe_test.py",
-    "linux/kvm_uart.inc", "linux/main.cpp", "linux/report.py", "linux/store.cpp",
+    "linux/kvm_uart.inc", "linux/uart.hpp", "linux/uart_test.cpp",
+    "linux/main.cpp", "linux/report.py", "linux/store.cpp",
     "linux/store.hpp", "linux/store_test.cpp", "linux/uapi.hpp", "linux/packed.hpp",
 )
 RESULTS = ("results.json", "summary.md")

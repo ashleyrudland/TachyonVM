@@ -844,6 +844,7 @@ void populate(const Input& in, Loader& job) {
     const auto& h = *in.header->data;
     while (load(&job.blocked))
         syscall(SYS_futex, &job.blocked, FUTEX_WAIT_PRIVATE, 1, nullptr, nullptr, 0);
+    if (load(&job.cancel) == Loader::DiscardRam) return;
     Ram staging;
     constexpr unsigned Workers = 3;
     madvise(staging.data, Workers * Huge, MADV_NOHUGEPAGE);
@@ -897,6 +898,9 @@ void populate(const Input& in, Loader& job) {
         syscall(SYS_futex, &job.published, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
     };
     indexed(Workers, [&](unsigned worker, unsigned first) {
+        // Never interrupt an in-flight mapping operation. Stop claiming
+        // new extents only when this address space is being destroyed.
+        if (load(&job.cancel) == Loader::DiscardRam) return;
         if (load(&job.priority) < Groups)
             materialize(worker, __atomic_exchange_n(&job.priority, Groups, __ATOMIC_ACQ_REL));
         materialize(worker, order[first/Group]);
@@ -904,11 +908,10 @@ void populate(const Input& in, Loader& job) {
 }
 #endif
 }
-void Loader::finish() {
+void Loader::join(uint32_t action) {
     if (!job.joinable()) return;
-    // Only the speculative work observes cancel. All saved RAM must be
-    // reconstructed before the next save, verification, or teardown.
-    publish(&cancel, 1);
+    // Saves, verification and normal scope exit still reconstruct all RAM.
+    publish(&cancel, action);
     syscall(SYS_futex, &cancel, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
     // CPU or device restoration may have failed before normal publication.
     if (load(&blocked)) allow_publication();
@@ -964,6 +967,7 @@ void load_image(const char* path, CpuState& cpu, Ram& fresh, Loader* async) {
                 publish(&async->published, 0xffffffffu);
                 syscall(SYS_futex, &async->published, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
 #ifdef MADV_POPULATE_WRITE
+                if (load(&async->cancel)) return;
                 bool used[Groups]{};
                 for (unsigned g = 0; g < Groups; ++g)
                     for (unsigned j = 0; j < Group; ++j)

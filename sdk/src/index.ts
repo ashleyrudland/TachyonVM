@@ -97,7 +97,7 @@ function checkpoint(directory: string, options: SandboxOptions) {
   }
   return {
     ...options, timeout: undefined, ...idleOptions(options, meta),
-    reseed: meta.reseed === true,
+    reseed: meta.reseed === true, binary: meta.binary === true,
     vcpus: meta.vcpus as number, memoryMiB: meta.memoryMiB as number,
   };
 }
@@ -174,6 +174,7 @@ export class Sandbox {
     const sandbox = new Sandbox(saved);
     sandbox.#options.restore = dir;
     sandbox.#options.reseed = saved.reseed;
+    sandbox.#options.binary = saved.binary;
     return sandbox.start();
   }
 
@@ -276,6 +277,7 @@ export class Sandbox {
           if (template.ready()) {
             this.#options.restore = template.path;
             this.#options.reseed = true;
+            this.#options.binary = template.binary;
             this.#bootSource = "template";
           } else if (bootMode === "template") {
             throw new Error("No matching boot template. Run Sandbox.prepare() first.");
@@ -286,7 +288,7 @@ export class Sandbox {
       if (resume) {
         const dir = this.#store.current();
         const options = checkpoint(dir, overrides);
-        this.#options = { ...launchOptions(options), restore: dir, reseed: options.reseed };
+        this.#options = { ...launchOptions(options), restore: dir, reseed: options.reseed, binary: options.binary };
         this.#idle = idleOptions(options);
       }
       const vm = await Transport.start(this.#options, child => { this.#vm = child; });

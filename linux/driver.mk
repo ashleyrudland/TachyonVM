@@ -11,7 +11,7 @@ $(error Linux KVM currently supports x86_64 and aarch64)
 endif
 KVM_FTLC ?= .tools/linux/ftlc-$(KVM_CPU)
 KVM_FLAGS = -std=c++23 --cache=off -O3 -Ilinux -I/usr/include/$(KVM_ARCH)-linux-gnu -I/usr/include
-KVM_HEADERS = linux/packed.hpp linux/uapi.hpp linux/kvm.hpp linux/kvm_uart.inc linux/arm.hpp src/boot.hpp linux/store.hpp src/codec.hpp src/shared.hpp
+KVM_HEADERS = linux/packed.hpp linux/uapi.hpp linux/kvm.hpp linux/kvm_uart.inc linux/uart.hpp linux/arm.hpp src/boot.hpp linux/store.hpp src/codec.hpp src/shared.hpp
 KVM_SOURCES = $(KVM_BACKEND) linux/store.cpp linux/main.cpp
 RUNS ?= 9
 ROUNDS ?= 3
@@ -57,6 +57,9 @@ build/linux/test-store: linux/store.cpp linux/store_test.cpp $(KVM_HEADERS) $(KV
 build/linux/test-acpi: linux/acpi_test.cpp linux/acpi.hpp src/api_devices.hpp $(KVM_FTLC) | build/linux
 	$(KVM_FTLC) $(KVM_FLAGS) linux/acpi_test.cpp -o $@
 
+build/linux/test-uart: linux/uart_test.cpp linux/uart.hpp linux/kvm_uart.inc $(KVM_FTLC) | build/linux
+	$(KVM_FTLC) $(KVM_FLAGS) -DTACHYON_API linux/uart_test.cpp -o $@
+
 guest:
 	linux/assets.sh
 kvm-assets: guest
@@ -83,9 +86,10 @@ api-network-test: api guest
 kvm-check:
 	python3 linux/check.py
 
-kvm-test: kvm build/linux/test-codec build/linux/test-store build/linux/test-acpi
+kvm-test: kvm build/linux/test-codec build/linux/test-store build/linux/test-acpi build/linux/test-uart
 	build/linux/test-codec
 	build/linux/test-acpi
+	build/linux/test-uart
 	@d=$$(mktemp -d); test -n "$$d" || exit 1; trap 'rm -rf "$$d"' EXIT; build/linux/test-store "$$d/image"
 	python3 -B -m unittest discover -s linux -p '*_test.py'
 test: kvm-test

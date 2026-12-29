@@ -95,6 +95,26 @@ void check_restore_growth(const char* path) {
     }
     save_image(path, cpu, expected, false);
 
+    // A VM destroyed before its first entry must release the publication
+    // barrier and join the decoder without touching the remaining extents.
+    {
+        CpuState decoded{};
+        Ram abandoned;
+        Loader loader;
+        loader.kvm = true;
+        loader.blocked = 1;
+        load_image(path, decoded, abandoned, &loader);
+        loader.discard();
+        loader.finish();
+        check(!loader.job.joinable(), "discard left a decoder running");
+        if (loader.demand) {
+            check(!rv::load(&loader.blocked), "discard left the publication barrier closed");
+            check(rv::load(&loader.phase[(begin - 1) / extent]) == rv::Pending,
+                  "discard unnecessarily decoded an abandoned extent");
+            check(!Loader::fault(&loader, uintptr_t(abandoned.data)), "fault after discard");
+        }
+    }
+
     for (bool grow : {false, true}) {
         CpuState decoded{};
         Ram clone;

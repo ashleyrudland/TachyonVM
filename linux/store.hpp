@@ -77,9 +77,14 @@ struct Loader {
     static bool available();
     static bool fault(void* opaque, uint64_t address);
     unsigned vcpu = 1024;
+    enum : uint32_t { StopPrefetch = 1, DiscardRam = 2 };
     uint32_t cancel = 0;
-    void finish();
+    void finish() { join(StopPrefetch); }
+    // Only after the last RAM consumer has stopped, on VM destruction.
+    void discard() { join(DiscardRam); }
     ~Loader() { finish(); }
+private:
+    void join(uint32_t action);
 };
 void load_image(const char* path, CpuState& cpu, Ram& fresh, Loader* async = nullptr);
 }

@@ -5,6 +5,8 @@
 #ifdef TACHYON_API
 #include "../src/api_devices.hpp"
 #include "acpi.hpp"
+#include <exception>
+#include <thread>
 #endif
 #include <algorithm>
 #include <asm/bootparam.h>
@@ -76,6 +78,32 @@ struct File {
         }
     }
 };
+
+#ifdef TACHYON_API
+// Preserve the private anonymous RAM mapping used by snapshots. Large
+// initramfs images can fault in and copy both halves concurrently. Split on
+// a host huge-page boundary so the two readers never fault the same page.
+void load_initrd(const File& archive, uint8_t* dst) {
+    if (archive.size < (64ull << 20)) return archive.get(dst, archive.size);
+    constexpr uintptr_t huge = 2ull << 20;
+    const auto middle = ((uintptr_t(dst) + archive.size / 2) & ~(huge - 1)) - uintptr_t(dst);
+    std::exception_ptr error;
+    std::jthread tail;
+    try {
+        tail = std::jthread([&] {
+            try { archive.get(dst + middle, archive.size - middle, middle); }
+            catch (...) { error = std::current_exception(); }
+        });
+    } catch (const std::exception&) {
+        // A host thread or memory limit should not prevent a serial boot.
+        return archive.get(dst, archive.size);
+    }
+    // jthread also joins during unwinding if the first read fails.
+    archive.get(dst, middle);
+    tail.join();
+    if (error) std::rethrow_exception(error);
+}
+#endif
 
 template<class T> void put(uint8_t* dest, T value) {
     std::memcpy(dest, &value, sizeof(value));
@@ -261,7 +289,7 @@ Boot load_guest(void* memory, const char* kernel, const char* initrd, const char
     }
     require(entry_found, "no executable ELF segment at physical kernel entry");
 #ifdef TACHYON_API
-    if (archive) archive->get(ram + b.initrd, b.initrd_bytes);
+    if (archive) load_initrd(*archive, ram + b.initrd);
     else b.initrd = 0;
 #else
     archive.get(ram + b.initrd, b.initrd_bytes);
@@ -777,6 +805,44 @@ int Machine::run() {
             require(io.data_offset <= run_bytes_ && n <= run_bytes_ - io.data_offset, "invalid PIO exit");
             auto data = reinterpret_cast<uint8_t*>(run_) + io.data_offset;
 #ifdef TACHYON_API
+            // Optional bulk console for the SDK. No guest address or host
+            // descriptor is supplied by the guest. KVM bounds each string
+            // operation to the validated run buffer above. COM1 still wakes
+            // a sleeping guest, so idle VMs do not spin.
+            if (io.port == 0x4f0) {
+                constexpr uint32_t signature = 0x32435654; // TVC2
+                const bool reading = io.direction == KVM_EXIT_IO_IN;
+                if (io.size == 4 && n == 4) {
+                    if (reading) {
+                        const uint32_t status = signature | (uart_.bulk == SerialState::Bulk ? 0x80000000u : 0u);
+                        std::memcpy(data, &status, 4);
+                    } else if (!std::memcmp(data, &signature, 4) && !uart_.count && !input_.count) {
+                        uart_.bulk = SerialState::Bulk;
+                    }
+                } else if (uart_.bulk == SerialState::Bulk && reading && io.size == 2 && n == 2) {
+                    const uint16_t size = input_.available();
+                    std::memcpy(data, &size, 2);
+                } else if (uart_.bulk == SerialState::Bulk && reading && io.size == 1) {
+                    input_.receive(data, unsigned(n));
+                } else if (uart_.bulk == SerialState::Bulk && !reading && io.size == 2 && n == 2) {
+                    uint16_t size;
+                    std::memcpy(&size, data, 2);
+                    if (!size || size > 64) break;
+                    kvm_regs regs{};
+                    KVM(cpu_, KVM_GET_REGS, &regs);
+                    const uint64_t words[] = {regs.r8, regs.r9, regs.r10, regs.r11,
+                                              regs.r12, regs.r13, regs.r14, regs.r15};
+                    const auto* bytes = reinterpret_cast<const uint8_t*>(words);
+                    while (size) {
+                        const ssize_t written = ::write(1, bytes, size);
+                        if (written < 0 && errno == EINTR) continue;
+                        require(written > 0, "guest console output failed");
+                        bytes += written;
+                        size -= written;
+                    }
+                } else if (reading) std::memset(data, 0xff, n);
+                break;
+            }
             if ((io.port == 0x60 || io.port == 0x64) && n == 1) {
                 const bool status = io.port == 0x64;
                 if (io.direction == KVM_EXIT_IO_IN) {

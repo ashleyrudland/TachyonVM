@@ -14,20 +14,22 @@ def check_elf(data, machine, name):
         raise ValueError(f"Wrong Linux guest architecture or format for {name}")
 
 
-def build(arch, source, init, agent, output):
+def build(arch, source, init, bash, output):
     machine, loader = TARGETS[arch]
     check_elf(init, machine, "init")
+    check_elf(bash, machine, "bash-static")
     files = {}
     # Never unpack the tar onto the host. Only the selected ELF binaries and
     # libraries enter the guest. Discard container paths, modes and ownership.
     for member in source:
         name = "usr/bin/node" if member.name == "usr/local/bin/node" else member.name
         allowed = re.fullmatch(r"(usr/bin|lib/[\w-]+-linux-gnu)/[\w+.-]+", name)
-        if (not member.isfile() or name in files or name.split("/")[-1] in (".", "..")
+        if (not member.isfile() or name in files or name in ("usr/bin/bash", "usr/bin/sh")
+                or name.split("/")[-1] in (".", "..")
                 or (not allowed and name != loader)):
             raise ValueError(f"Unexpected runtime file {name}")
         files[name] = member
-    if not {loader, "usr/bin/node", "usr/bin/bash"} <= files.keys():
+    if not {loader, "usr/bin/node"} <= files.keys():
         raise ValueError("Incomplete guest runtime")
     ino = 0
 
@@ -56,6 +58,7 @@ def build(arch, source, init, agent, output):
     put("etc/passwd", stat.S_IFREG | 0o444,
         b"root:x:0:0:root:/:/bin/bash\nnobody:x:65534:65534:nobody:/tmp:/bin/bash\n")
     put("etc/group", stat.S_IFREG | 0o444, b"root:x:0:\nnogroup:x:65534:\n")
+    put("usr/bin/bash", stat.S_IFREG | 0o555, bash)
     for name, member in sorted(files.items()):
         with source.extractfile(member) as stream:
             body = stream.read()
@@ -63,7 +66,6 @@ def build(arch, source, init, agent, output):
         executable = name.startswith("usr/bin/") or name == loader
         put(name, stat.S_IFREG | (0o555 if executable else 0o444), body)
     put("init", stat.S_IFREG | 0o500, init)
-    put("agent.js", stat.S_IFREG | 0o444, agent)
     put("TRAILER!!!", 0)
     output.write(b"\0" * (-output.tell() % 512))
 
@@ -71,8 +73,8 @@ def build(arch, source, init, agent, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("arch", choices=TARGETS)
-    for name in ("runtime", "init", "agent", "output"):
+    for name in ("runtime", "init", "bash", "output"):
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
     with tarfile.open(args.runtime, "r:") as source, args.output.open("xb") as output:
-        build(args.arch, source, args.init.read_bytes(), args.agent.read_bytes(), output)
+        build(args.arch, source, args.init.read_bytes(), args.bash.read_bytes(), output)

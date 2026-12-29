@@ -12,7 +12,7 @@ function fingerprint(options: LaunchOptions): string {
   const inputs = [api, api + "-worker", kernel, initrd];
   if (process.platform === "darwin") inputs.push(join(dirname(api), "rv-store-api"));
   const hash = createHash("sha256");
-  hash.update(JSON.stringify(["sdk-template-v1", process.platform, process.arch, release(), vcpus, memoryMiB]));
+  hash.update(JSON.stringify(["sdk-template-v2", process.platform, process.arch, release(), vcpus, memoryMiB]));
   for (const path of inputs) {
     const file = statSync(path, { bigint: true });
     if (!file.isFile()) throw new Error("Expected a regular SDK build input");
@@ -24,6 +24,7 @@ function fingerprint(options: LaunchOptions): string {
 /** A pristine, user-private boot checkpoint. No sandbox IDs or command data enter the template. */
 export class BootTemplate {
   readonly path: string;
+  binary = false;
   readonly #root: string;
   readonly #key: string;
 
@@ -47,6 +48,7 @@ export class BootTemplate {
     const meta = JSON.parse(readFileSync(join(this.path, "sdk.json"), "utf8"));
     if (meta.template !== this.#key || meta.reseed !== true || meta.version !== 1)
       throw new Error("Incompatible SDK boot template");
+    this.binary = meta.binary === true;
     return true;
   }
 
